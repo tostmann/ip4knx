@@ -61,13 +61,16 @@ uint8_t BauSystemB::checkmasterResetValidity(EraseCode eraseCode, uint8_t channe
     static constexpr uint8_t invalidEraseCode = 0x02;     // "Unsupported Erase Code"
     static constexpr uint8_t invalidChannelNumber = 0x03; // "Invalid Channel Number"
 
-    // Only the confirmed restart is carried out. No interface object in this stack
-    // resets anything for the other erase codes (masterReset() is empty or only
-    // prints), so answering them with 00h told the tool that the individual address,
-    // tables or parameters had been reset while they stayed. 03_05_02 p.88 (3): an
-    // erase code the server does not support is answered with 02h; of the erase
-    // codes only the confirmed restart is mandatory (AN165 3.3). Upstream 82c97f9
-    // implements the resets instead.
+    // Only the confirmed restart is carried out. Without USE_DATASECURE no interface
+    // object in this stack resets anything for the other erase codes (masterReset()
+    // is empty or only prints), so answering them with 00h told the tool that the
+    // individual address, tables or parameters had been reset while they stayed.
+    // With USE_DATASECURE, SecurityInterfaceObject::masterReset() does restore the
+    // FDSK as tool key on a factory reset; such a build has to accept 02h again,
+    // with the reset carried out only after the response has left (upstream
+    // 2862750). 03_05_02 p.88 (3): an erase code the server does not support is
+    // answered with 02h; of the erase codes only the confirmed restart is mandatory
+    // (AN165 3.3, draft). Upstream 82c97f9 implements the resets instead.
     if (eraseCode != EraseCode::ConfirmedRestart)
     {
         print("Unsupported erase code: ");
@@ -205,9 +208,11 @@ void BauSystemB::restartRequestIndication(Priority priority, HopCountType hopTyp
         // the Process Time tells the client how long the restart takes (kRestartProcessTime).
         applicationLayer().restartResponse(AckRequested, priority, hopType, secCtrl, errorCode, (errorCode == 0) ? kRestartProcessTime : 0, asap);
 
-        // 03_05_02 Table 4 p.83: for an unsupported erase code the server executes
-        // neither a basic restart nor any master reset; before, the device answered
-        // "unsupported erase code" and rebooted all the same. (upstream f905746)
+        // A refused master reset (02h unsupported erase code, 03h invalid channel
+        // number) is not carried out and no restart follows: 03_05_02 p.83 says so
+        // for an unsupported erase code, and a negative confirmation announces the
+        // process time 0000h (p.81). Before, the device answered "unsupported erase
+        // code" and rebooted all the same. (upstream f905746)
         if (errorCode != 0)
             return;
 
