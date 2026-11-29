@@ -51,59 +51,36 @@ DeviceObject& BauSystemB::deviceObject()
 
 uint8_t BauSystemB::checkmasterResetValidity(EraseCode eraseCode, uint8_t channel)
 {
-    static constexpr uint8_t successCode = 0x00; // Where does this come from? It is the code for "success".
-    static constexpr uint8_t invalidEraseCode = 0x02; // Where does this come from? It is the error code for "unspported erase code".
+    static constexpr uint8_t successCode = 0x00;          // 03_05_02 Table 5: "No Error"
+    static constexpr uint8_t invalidEraseCode = 0x02;     // "Unsupported Erase Code"
+    static constexpr uint8_t invalidChannelNumber = 0x03; // "Invalid Channel Number"
 
-    switch (eraseCode)
+    // Only the confirmed restart is carried out. No interface object in this stack
+    // resets anything for the other erase codes (masterReset() is empty or only
+    // prints), so answering them with 00h told the tool that the individual address,
+    // tables or parameters had been reset while they stayed. 03_05_02 p.88 (3): an
+    // erase code the server does not support is answered with 02h; of the erase
+    // codes only the confirmed restart is mandatory (AN165 3.3). Upstream 82c97f9
+    // implements the resets instead.
+    if (eraseCode != EraseCode::ConfirmedRestart)
     {
-        case EraseCode::ConfirmedRestart:
-        {
-            println("Confirmed restart requested.");
-            return successCode;
-        }
-        case EraseCode::ResetAP:
-        {
-            // TODO: increase download counter except for confirmed restart (PID_DOWNLOAD_COUNTER)
-            println("ResetAP requested. Not implemented yet.");
-            return successCode;
-        }
-        case EraseCode::ResetIA:
-        {
-            // TODO: increase download counter except for confirmed restart (PID_DOWNLOAD_COUNTER)
-            println("ResetIA requested. Not implemented yet.");
-            return successCode;
-        }
-        case EraseCode::ResetLinks:
-        {
-            // TODO: increase download counter except for confirmed restart (PID_DOWNLOAD_COUNTER)
-            println("ResetLinks requested. Not implemented yet.");
-            return successCode;
-        }
-        case EraseCode::ResetParam:
-        {
-            // TODO: increase download counter except for confirmed restart (PID_DOWNLOAD_COUNTER)
-            println("ResetParam requested. Not implemented yet.");
-            return successCode;
-        }
-        case EraseCode::FactoryReset:
-        {
-            // TODO: increase download counter except for confirmed restart (PID_DOWNLOAD_COUNTER)
-            println("Factory reset requested. type: with IA");
-            return successCode;
-        }
-        case EraseCode::FactoryResetWithoutIA:
-        {
-            // TODO: increase download counter except for confirmed restart (PID_DOWNLOAD_COUNTER)
-            println("Factory reset requested. type: without IA");
-            return successCode;
-        }
-        default:
-        {
-            print("Unhandled erase code: ");
-            println(eraseCode, HEX);
-            return invalidEraseCode;
-        }
+        print("Unsupported erase code: ");
+        println(eraseCode, HEX);
+        return invalidEraseCode;
     }
+
+    // 03_05_02 Table 4: the channel number of a confirmed restart is fixed to 00h;
+    // p.88 (4) answers another one with 03h, checked after the erase code.
+    // (upstream bccd064)
+    if (channel != 0)
+    {
+        print("Invalid channel number: ");
+        println(channel, HEX);
+        return invalidChannelNumber;
+    }
+
+    println("Confirmed restart requested.");
+    return successCode;
 }
 
 void BauSystemB::deviceDescriptorReadIndication(Priority priority, HopCountType hopType, uint16_t asap, const SecurityControl &secCtrl, uint8_t descriptorType)
