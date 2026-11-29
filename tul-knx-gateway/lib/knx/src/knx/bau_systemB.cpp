@@ -12,7 +12,13 @@ enum NmReadSerialNumberType
 };
 
 static constexpr auto kFunctionPropertyResultBufferMaxSize = 0xFF;
-static constexpr auto kRestartProcessTime = 3;
+// Process Time of the A_Restart_Response, in seconds. The client takes it as the
+// time-out after which communication following a master reset counts as failed
+// (03_05_02 p.89), and the server shall fill it in when the restart takes longer
+// than 5 s (p.81). Measured on an ESP32-C3 over Wi-Fi: the tunnel answers again
+// 6.0 to 6.1 s after the A_Restart; Ethernet, ESP32-C6 and TULX32 are not
+// measured. Upstream 2862750 uses 20 s for IP builds (measured there 8.0 to 9.8 s).
+static constexpr uint16_t kRestartProcessTime = 20;
 // Time between accepting an A_Restart and restarting, so that the T_ACK of the request
 // and, on a master reset, the A_Restart_Response leave first (upstream 278d991).
 static constexpr uint32_t kRestartDeferMs = 500;
@@ -195,8 +201,8 @@ void BauSystemB::restartRequestIndication(Priority priority, HopCountType hopTyp
     else if (restartType == RestartType::MasterReset)
     {
         uint8_t errorCode = checkmasterResetValidity(eraseCode, channel);
-        // We send the restart response now before actually applying the reset values
-        // Processing time is kRestartProcessTime (example 3 seconds) that we require for the applying the master reset with restart
+        // We send the restart response now before actually applying the reset values;
+        // the Process Time tells the client how long the restart takes (kRestartProcessTime).
         applicationLayer().restartResponse(AckRequested, priority, hopType, secCtrl, errorCode, (errorCode == 0) ? kRestartProcessTime : 0, asap);
 
         // 03_05_02 Table 4 p.83: for an unsupported erase code the server executes
