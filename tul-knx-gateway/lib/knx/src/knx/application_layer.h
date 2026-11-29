@@ -217,6 +217,10 @@ class ApplicationLayer
     void individualIndication(HopCountType hopType, Priority priority, uint16_t tsap, APDU& apdu, const SecurityControl &secCtrl);
     void individualConfirm(AckType ack, HopCountType hopType, Priority priority, uint16_t tsap, APDU& apdu, const SecurityControl& secCtrl, bool status);
     void individualSend(AckType ack, HopCountType hopType, Priority priority, uint16_t asap, APDU& apdu, const SecurityControl& secCtrl);
+    // True when a send to asap goes over the open transport connection: asap is the
+    // connected partner, and no connectionless request of that partner is being
+    // answered (03_03_07 1.2 p.6: a response uses the mode of its request).
+    bool sendsConnected(uint16_t asap) const;
 
     uint16_t _savedAsapReadRequest = 0;
     uint16_t _savedAsapWriteRequest = 0;
@@ -225,4 +229,5 @@ class ApplicationLayer
     BusAccessUnit& _bau;
 
     int32_t _connectedTsap = -1;
+    int32_t _rxIndividualTsap = -1; // source of the T_Data_Individual indication being handled, -1 = none
 };

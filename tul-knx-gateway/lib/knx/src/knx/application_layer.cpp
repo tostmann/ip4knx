@@ -315,7 +315,13 @@ void ApplicationLayer::dataIndividualIndication(HopCountType hopType, Priority p
 
 void ApplicationLayer::dataIndividualIndication(HopCountType hopType, Priority priority, uint16_t tsap, APDU& apdu, const SecurityControl& secCtrl)
 {
+    // A connectionless request is answered connectionless, also from the partner
+    // of an open connection: answered over the connection, a client that had left
+    // it without T_Disconnect dropped the answer. (upstream f389762)
+    const int32_t outer = _rxIndividualTsap;
+    _rxIndividualTsap = tsap;
     individualIndication(hopType, priority, tsap, apdu, secCtrl);
+    _rxIndividualTsap = outer;
 }
 
 void ApplicationLayer::dataIndividualConfirm(AckType ack, HopCountType hopType, Priority priority, uint16_t tsap, APDU& apdu, bool status)
@@ -363,7 +369,10 @@ void ApplicationLayer::dataConnectedIndication(Priority priority, uint16_t tsap,
 
 void ApplicationLayer::dataConnectedIndication(Priority priority, uint16_t tsap, APDU& apdu, const SecurityControl& secCtrl)
 {
+    const int32_t outer = _rxIndividualTsap;
+    _rxIndividualTsap = -1;
     individualIndication(NetworkLayerParameter, priority, tsap, apdu, secCtrl);
+    _rxIndividualTsap = outer;
 }
 
 void ApplicationLayer::dataConnectedConfirm(uint16_t tsap)
@@ -704,7 +713,7 @@ void ApplicationLayer::adcReadResponse(AckType ack, Priority priority, HopCountT
     data[2] = value >> 8;
     data[3] = value & 0xFF;
 
-    if (asap == _connectedTsap)
+    if (sendsConnected(asap))
         dataConnectedRequest(asap, priority, apdu, secCtrl);
     else
         dataIndividualRequest(ack, hopType, priority, asap, apdu, secCtrl);
@@ -730,7 +739,7 @@ void ApplicationLayer::functionPropertyStateResponse(AckType ack, Priority prior
     if (resultLength > 0)
         memcpy(&data[2], resultData, resultLength);
 
-    if (asap == _connectedTsap)
+    if (sendsConnected(asap))
         dataConnectedRequest(asap, priority, apdu, secCtrl);
     else
         dataIndividualRequest(ack, hopType, priority, asap, apdu, secCtrl);
@@ -758,7 +767,7 @@ void ApplicationLayer::functionPropertyExtStateResponse(AckType ack, Priority pr
     if (resultLength > 0)
         memcpy(&data[5], resultData, resultLength);
 
-    if (asap == _connectedTsap)
+    if (sendsConnected(asap))
         dataConnectedRequest(asap, priority, apdu, secCtrl);
     else
         dataIndividualRequest(ack, hopType, priority, asap, apdu, secCtrl);
@@ -1017,7 +1026,7 @@ void ApplicationLayer::propertyDataSend(ApduType type, AckType ack, Priority pri
     if (length > 0)
         memcpy(apduData, data, length);
 
-    if (asap == _connectedTsap)
+    if (sendsConnected(asap))
         dataConnectedRequest(asap, priority, apdu, secCtrl);
     else
         dataIndividualRequest(ack, hopType, priority, asap, apdu, secCtrl);
@@ -1049,7 +1058,7 @@ void ApplicationLayer::propertyExtDataSend(ApduType type, AckType ack, Priority 
     if (length > 0)
         memcpy(apduData+8, data, length);
 
-    if (asap == _connectedTsap)
+    if (sendsConnected(asap))
         dataConnectedRequest(asap, priority, apdu, secCtrl);
     else
         dataIndividualRequest(ack, hopType, priority, asap, apdu, secCtrl);
@@ -1550,10 +1559,15 @@ void ApplicationLayer::individualConfirm(AckType ack, HopCountType hopType, Prio
 
 void ApplicationLayer::individualSend(AckType ack, HopCountType hopType, Priority priority, uint16_t asap, APDU& apdu, const SecurityControl& secCtrl)
 {
-    if (asap == _connectedTsap)
+    if (sendsConnected(asap))
         dataConnectedRequest(asap, priority, apdu, secCtrl);
     else
         dataIndividualRequest(ack, hopType, priority, asap, apdu, secCtrl);
+}
+
+bool ApplicationLayer::sendsConnected(uint16_t asap) const
+{
+    return asap == _connectedTsap && asap != _rxIndividualTsap;
 }
 
 bool ApplicationLayer::isConnected()
