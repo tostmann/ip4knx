@@ -13,6 +13,9 @@ enum NmReadSerialNumberType
 
 static constexpr auto kFunctionPropertyResultBufferMaxSize = 0xFF;
 static constexpr auto kRestartProcessTime = 3;
+// Time between accepting an A_Restart and restarting, so that the T_ACK of the request
+// and, on a master reset, the A_Restart_Response leave first (upstream 278d991).
+static constexpr uint32_t kRestartDeferMs = 500;
 
 BauSystemB::BauSystemB(Platform& platform): _memory(platform, _deviceObj),
      _appProgram(_memory),
@@ -234,6 +237,26 @@ void BauSystemB::restartRequestIndication(Priority priority, HopCountType hopTyp
         _platform.fatalError();
     }
 
+    // Not restarted here: the T_ACK of the request (TransportLayer::A2 queues it ahead
+    // of this indication) and, on a master reset, the A_Restart_Response are only
+    // queued so far. Restarting at once dropped them, so the tool never learnt that
+    // the device had taken the request. processPendingRestart() restarts from loop()
+    // kRestartDeferMs on; a repeat meanwhile does not push it further out.
+    // (upstream cd26481)
+    if (_restartAt == 0)
+    {
+        _restartAt = millis();
+        if (_restartAt == 0)
+            _restartAt = 1;   // 0 means none pending
+    }
+}
+
+void BauSystemB::processPendingRestart()
+{
+    if (_restartAt == 0 || millis() - _restartAt < kRestartDeferMs)
+        return;
+    _restartAt = 0;
+    println("Restart (A_Restart)");
     // Flush the EEPROM before resetting
     _memory.writeMemory();
     _platform.restart();

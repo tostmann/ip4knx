@@ -115,6 +115,8 @@ class BauSystemB : protected BusAccessUnit
     void connectionClosed(uint16_t tsap) override;
 
     void nextRestartState();
+    // The restart an accepted A_Restart asked for, kRestartDeferMs later; called from loop().
+    void processPendingRestart();
     // A serial number read is answered after a random wait of up to maxWaitMs, and
     // only if programming mode is still on then (03_03_07 3.2.6, 03_05_02 2.20.1.4).
     // One answer waits per service; a repeat meanwhile is covered by it. (upstream
@@ -139,6 +141,7 @@ class BauSystemB : protected BusAccessUnit
     Platform& _platform;
     RestartState _restartState = Idle;
     uint32_t _basicRestartAt = 0;   // millis() of basicRestartSoon(), 0 = none pending
+    uint32_t _restartAt = 0;        // millis() of an accepted A_Restart, 0 = none pending
     SecurityControl _restartSecurity;
     uint32_t _restartDelay = 0;
     BeforeRestartCallback _beforeRestart = 0;
