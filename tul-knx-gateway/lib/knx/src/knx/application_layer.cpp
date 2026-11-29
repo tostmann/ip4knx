@@ -531,7 +531,7 @@ void ApplicationLayer::restartRequest(AckType ack, Priority priority, HopCountTy
     individualSend(ack, hopType, priority, _connectedTsap, apdu, secCtrl);
 }
 
-void ApplicationLayer::restartResponse(AckType ack, Priority priority, HopCountType hopType, const SecurityControl& secCtrl, uint8_t errorCode, uint16_t processTime)
+void ApplicationLayer::restartResponse(AckType ack, Priority priority, HopCountType hopType, const SecurityControl& secCtrl, uint8_t errorCode, uint16_t processTime, uint16_t asap)
 {
     CemiFrame frame(4);
     APDU& apdu = frame.apdu();
@@ -542,7 +542,12 @@ void ApplicationLayer::restartResponse(AckType ack, Priority priority, HopCountT
     data[2] = processTime >> 8;
     data[3] = processTime & 0xFF;
 
-    individualSend(ack, hopType, priority, _connectedTsap, apdu, secCtrl);
+    // To the requester, not to _connectedTsap: that is -1 without a connection and
+    // truncated to 0xFFFF here, so a connectionless master reset was answered to
+    // 15.15.255, and with another partner's connection open, into that connection.
+    // individualSend() still goes connection-oriented when the requester is the
+    // connected partner (03_03_07 3.4.2.2 p.52). (upstream f905746)
+    individualSend(ack, hopType, priority, asap, apdu, secCtrl);
 }
 
 //TODO: ApplicationLayer::systemNetworkParameterReadRequest()
