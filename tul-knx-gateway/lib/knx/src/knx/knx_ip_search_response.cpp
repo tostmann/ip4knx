@@ -1,7 +1,7 @@
 #include "knx_ip_search_response.h"
 #ifdef USE_IP
 
-KnxIpSearchResponse::KnxIpSearchResponse(IpParameterObject& parameters, DeviceObject& deviceObject)
+KnxIpSearchResponse::KnxIpSearchResponse(IpParameterObject& parameters, DeviceObject& deviceObject, bool routing)
     : KnxIpFrame(LEN_KNXIP_HEADER + LEN_IPHPAI + LEN_DEVICE_INFORMATION_DIB + LEN_SERVICE_DIB),
       _controlEndpoint(_data + LEN_KNXIP_HEADER), _deviceInfo(_data + LEN_KNXIP_HEADER + LEN_IPHPAI),
       _supportedServices(_data + LEN_KNXIP_HEADER + LEN_IPHPAI + LEN_DEVICE_INFORMATION_DIB)
@@ -37,10 +37,11 @@ KnxIpSearchResponse::KnxIpSearchResponse(IpParameterObject& parameters, DeviceOb
     prop->read(1, LEN_FRIENDLY_NAME, friendlyName);
     _deviceInfo.friendlyName(friendlyName);
 
-    // Routing is announced only while it runs (IpDataLinkLayer::routingActive()).
-    // The frame is allocated for the longest service DIB; the DIB is its last
-    // block, so a shorter one only shortens the frame.
-    const bool routing = deviceObject.individualAddressProgrammed();
+    // Routing is announced only while it runs: the caller passes
+    // IpDataLinkLayer::routingActive(), which knows more than the device object
+    // (no routing over the stick's own access point). The frame is allocated
+    // for the longest service DIB; the DIB is its last block, so a shorter one
+    // only shortens the frame.
     totalLength(totalLength() - (LEN_SERVICE_DIB - KnxIpSupportedServiceDIB::lengthFor(routing)));
     _supportedServices.setServiceFamilies(routing);
 }

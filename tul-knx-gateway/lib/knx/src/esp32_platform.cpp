@@ -61,17 +61,49 @@ struct UdpSend
     #define KNX_NETIF WiFi
 #endif
 
+#if !defined(KNX_IP_LAN)
+    // Whether KNXnet/IP runs over the SoftAP. The application answers true only
+    // while the SoftAP is the stick's protected access point (operating mode
+    // "access point", WPA2 with the user's key), never for the open setup
+    // network. Called from the lwIP thread as well, so it has to be a plain
+    // flag read. The weak default keeps every SoftAP off limits.
+    bool __attribute__((weak)) knxUseSoftAp() { return false; }
+#else
+    static bool knxUseSoftAp() { return false; }
+#endif
+
 #ifdef W5500_ETH
-    #define KNX_IF_LOCALIP()   (knxUseEthernet() ? ETH.localIP()   : WiFi.localIP())
-    #define KNX_IF_NETMASK()   (knxUseEthernet() ? ETH.subnetMask() : WiFi.subnetMask())
-    #define KNX_IF_GATEWAY()   (knxUseEthernet() ? ETH.gatewayIP()  : WiFi.gatewayIP())
-    #define KNX_IF_MAC(a)      (knxUseEthernet() ? (void)ETH.macAddress(a) : (void)WiFi.macAddress(a))
+    #define KNX_IF_LOCALIP()   (knxUseSoftAp() ? WiFi.softAPIP() : knxUseEthernet() ? ETH.localIP()   : WiFi.localIP())
+    #define KNX_IF_NETMASK()   (knxUseSoftAp() ? WiFi.softAPSubnetMask() : knxUseEthernet() ? ETH.subnetMask() : WiFi.subnetMask())
+    #define KNX_IF_GATEWAY()   (knxUseSoftAp() ? IPAddress((uint32_t)0) : knxUseEthernet() ? ETH.gatewayIP()  : WiFi.gatewayIP())
+    #define KNX_IF_MAC(a)      (knxUseSoftAp() ? (void)WiFi.softAPmacAddress(a) : knxUseEthernet() ? (void)ETH.macAddress(a) : (void)WiFi.macAddress(a))
+#elif !defined(KNX_IP_LAN)
+    // The access point is the network itself: its own address, no gateway.
+    #define KNX_IF_LOCALIP()   (knxUseSoftAp() ? WiFi.softAPIP() : WiFi.localIP())
+    #define KNX_IF_NETMASK()   (knxUseSoftAp() ? WiFi.softAPSubnetMask() : WiFi.subnetMask())
+    #define KNX_IF_GATEWAY()   (knxUseSoftAp() ? IPAddress((uint32_t)0) : WiFi.gatewayIP())
+    #define KNX_IF_MAC(a)      (knxUseSoftAp() ? (void)WiFi.softAPmacAddress(a) : (void)WiFi.macAddress(a))
 #else
     #define KNX_IF_LOCALIP()   KNX_NETIF.localIP()
     #define KNX_IF_NETMASK()   KNX_NETIF.subnetMask()
     #define KNX_IF_GATEWAY()   KNX_NETIF.gatewayIP()
     #define KNX_IF_MAC(a)      KNX_NETIF.macAddress(a)
 #endif
+
+// The esp_netif that carries KNXnet/IP: its routing group is refreshed there,
+// and an endpoint can only be opened once it exists.
+static const char* knxIfKey()
+{
+#if defined(KNX_IP_LAN)
+    return "ETH_DEF";
+#elif defined(W5500_ETH)
+    if (knxUseSoftAp())
+        return "WIFI_AP_DEF";
+    return knxUseEthernet() ? "ETH_DEF" : "WIFI_STA_DEF";
+#else
+    return knxUseSoftAp() ? "WIFI_AP_DEF" : "WIFI_STA_DEF";
+#endif
+}
 
 Esp32Platform::Esp32Platform()
 {
@@ -117,14 +149,7 @@ void Esp32Platform::restart()
 
 bool Esp32Platform::setupMultiCast(uint32_t addr, uint16_t port)
 {
-#if defined(KNX_IP_LAN)
-    esp_netif_t* check = esp_netif_get_handle_from_ifkey("ETH_DEF");
-#elif defined(W5500_ETH)
-    esp_netif_t* check = esp_netif_get_handle_from_ifkey(
-                             knxUseEthernet() ? "ETH_DEF" : "WIFI_STA_DEF");
-#else
-    esp_netif_t* check = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
-#endif
+    esp_netif_t* check = esp_netif_get_handle_from_ifkey(knxIfKey());
     if (check == nullptr)
     {
         // No endless blink loop here: without an interface there is simply no
@@ -223,17 +248,44 @@ static bool isSoftAp(struct netif* n)
     return key != nullptr && strcmp(key, "WIFI_AP_DEF") == 0;
 }
 
+// KNXnet/IP service families (octet 2 of the header) the protected access point
+// carries: core (search, description, connection management), device
+// management and tunnelling.
+#define KNXIP_FAMILY_CORE        0x02
+#define KNXIP_FAMILY_DEVICE_MGMT 0x03
+#define KNXIP_FAMILY_TUNNELLING  0x04
+
+// What the SoftAP may deliver. On the open setup network ("TUL AP ...") anyone
+// in radio range can join, and a client there got a KNXnet/IP tunnel -- and
+// with it the bus -- so nothing at all. On the protected access point of the
+// operating mode "access point" (knxUseSoftAp()), joining takes the user's key:
+// search, description, tunnelling and device management, and nothing else.
+// Routing in particular stays off the access point in both directions
+// (udpSendInCore(), Esp32Platform::ipRoutingAvailable()).
+static bool softApAccepts(struct pbuf* p)
+{
+    if (!knxUseSoftAp())
+        return false;
+    if (p->tot_len < 6)   // shorter than a KNXnet/IP header
+        return false;
+    const uint8_t family = pbuf_get_at(p, 2);
+    return family == KNXIP_FAMILY_CORE || family == KNXIP_FAMILY_DEVICE_MGMT ||
+           family == KNXIP_FAMILY_TUNNELLING;
+}
+
+bool Esp32Platform::ipRoutingAvailable()
+{
+    return !knxUseSoftAp();
+}
+
 void Esp32Platform::udpReceive(void* arg, struct udp_pcb* pcb, struct pbuf* p, const ip_addr_t* addr, uint16_t port)
 {
     (void)pcb;
     Esp32Platform* self = (Esp32Platform*)arg;
-    // The SoftAP is the open setup network ("TUL AP ..."): anyone in radio
-    // range can join it, and a client there got a KNXnet/IP tunnel -- and with
-    // it the bus. KNXnet/IP belongs to the station and the cable only: whatever
-    // comes in over the SoftAP is dropped unanswered (ip_current_input_netif()
-    // is valid here, inside the receive callback), and nothing goes out there
-    // either (udpSendInCore()).
-    if (isSoftAp(ip_current_input_netif()))
+    // KNXnet/IP over the SoftAP only as far as softApAccepts() allows; the rest
+    // is dropped unanswered (ip_current_input_netif() is valid here, inside the
+    // receive callback). The station and the cable are not filtered.
+    if (isSoftAp(ip_current_input_netif()) && !softApAccepts(p))
     {
         self->_udpRxFromSoftAp = self->_udpRxFromSoftAp + 1;
         pbuf_free(p);
@@ -269,9 +321,13 @@ static esp_err_t udpSendInCore(void* ctx)
     UdpSend* s = (UdpSend*)ctx;
     // With neither station nor cable up, the SoftAP is the default interface,
     // and a routing indication to the multicast group would leave through it:
-    // bus traffic on the open setup network. This is the route udp_sendto()
-    // takes itself, as no multicast interface is set on this PCB.
-    if (isSoftAp(ip_route(&s->pcb->local_ip, &s->dst)))
+    // bus traffic on the open setup network. Nothing goes out over the open
+    // setup network, and over the protected access point only unicast --
+    // search and description responses, tunnelling -- no routing multicast.
+    // This is the route udp_sendto() takes itself, as no multicast interface is
+    // set on this PCB.
+    if (isSoftAp(ip_route(&s->pcb->local_ip, &s->dst)) &&
+        (!knxUseSoftAp() || ip4_addr_ismulticast(ip_2_ip4(&s->dst))))
     {
         s->toSoftAp = true;
         return ESP_OK;
@@ -320,14 +376,7 @@ static esp_err_t knxRefreshIgmpReports(void* ctx)
 
 void Esp32Platform::refreshMultiCast()
 {
-#if defined(KNX_IP_LAN)
-    esp_netif_t* netif = esp_netif_get_handle_from_ifkey("ETH_DEF");
-#elif defined(W5500_ETH)
-    esp_netif_t* netif = esp_netif_get_handle_from_ifkey(
-                             knxUseEthernet() ? "ETH_DEF" : "WIFI_STA_DEF");
-#else
-    esp_netif_t* netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
-#endif
+    esp_netif_t* netif = esp_netif_get_handle_from_ifkey(knxIfKey());
     if (netif == nullptr)
         return;
 

@@ -11,7 +11,8 @@
 class KnxIpSearchResponse : public KnxIpFrame
 {
   public:
-    KnxIpSearchResponse(IpParameterObject& parameters, DeviceObject& deviceObj);
+    // routing: whether KNXnet/IP routing runs (IpDataLinkLayer::routingActive()).
+    KnxIpSearchResponse(IpParameterObject& parameters, DeviceObject& deviceObj, bool routing);
     IpHostProtocolAddressInformation& controlEndpoint();
     KnxIpDeviceInformationDIB& deviceInfo();
     KnxIpSupportedServiceDIB& supportedServices();

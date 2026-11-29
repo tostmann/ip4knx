@@ -48,9 +48,12 @@ IpDataLinkLayer::IpDataLinkLayer(DeviceObject& devObj, IpParameterObject& ipPara
 // unprogrammed sticks on the same TP line would otherwise pass every telegram of
 // main groups 14-31 back and forth between TP and IP until the hop count runs out.
 // Tunnelling is not affected: tunnel clients get their frames from the TP side.
+// Nor does it run while the platform's network cannot carry it (the stick's own
+// access point): then it is neither announced nor acknowledged on TP, and
+// nothing is sent that the platform would only hold back.
 bool IpDataLinkLayer::routingActive()
 {
-    return _deviceObject.individualAddressProgrammed();
+    return _deviceObject.individualAddressProgrammed() && _platform.ipRoutingAvailable();
 }
 
 bool IpDataLinkLayer::sendFrame(CemiFrame& frame)
@@ -831,7 +834,7 @@ bool IpDataLinkLayer::loopHandleDatagram()
                 break;   // no HPAI to answer to
 
             KnxIpSearchRequest searchRequest(buffer, len);
-            KnxIpSearchResponse searchResponse(_ipParameters, _deviceObject);
+            KnxIpSearchResponse searchResponse(_ipParameters, _deviceObject, routingActive());
 
             auto hpai = searchRequest.hpai();
 #ifdef KNX_ACTIVITYCALLBACK
@@ -1688,7 +1691,7 @@ void IpDataLinkLayer::loopHandleDescriptionRequest(uint8_t* buffer, uint16_t len
         return;   // no HPAI to answer to
 
     KnxIpDescriptionRequest descReq(buffer, length);
-    KnxIpDescriptionResponse descRes(_ipParameters, _deviceObject);
+    KnxIpDescriptionResponse descRes(_ipParameters, _deviceObject, routingActive());
     _platform.sendBytesUniCast(descReq.hpaiCtrl().ipAddress(), descReq.hpaiCtrl().ipPortNumber(), descRes.data(), descRes.totalLength());
 }
 

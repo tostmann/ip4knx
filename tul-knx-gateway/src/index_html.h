@@ -334,21 +334,44 @@ const char index_html[] PROGMEM = R"rawliteral(
         <div class="modal-content">
             <span class="close" onclick="closeWifiModal()">&times;</span>
             <h2 style="margin-top:0; color:var(--primary-color);" data-i18n="wifi.configuration">Wi-Fi Configuration</h2>
-            <button id="scan-btn" class="btn" onclick="scanWifi()" data-i18n="action.scanWifi">Scan Wi-Fi Networks</button>
             <div class="form-group">
-                <label for="ssid" data-i18n="wifi.networkName">Network Name (SSID):</label>
-                <select id="ssid-select" style="display:none;" onchange="document.getElementById('ssid').value=this.value;">
-                    <option value="" data-i18n="wifi.selectNetwork">Select a network...</option>
-                </select>
-                <input type="text" id="ssid" placeholder="Enter your SSID" data-i18n-placeholder="wifi.ssidPlaceholder">
+                <label data-i18n="wifi.operatingMode">Operating mode:</label>
+                <label style="display:block; font-weight:normal;"><input type="radio" name="wifi-mode" id="mode-station" value="station" onchange="showWifiMode()" checked> <span data-i18n="wifi.modeStation">Join a Wi-Fi network</span></label>
+                <label style="display:block; font-weight:normal;"><input type="radio" name="wifi-mode" id="mode-ap" value="access_point" onchange="showWifiMode()"> <span data-i18n="wifi.modeAp">Own access point (on site, no network needed)</span></label>
             </div>
-            <div class="form-group">
-                <label for="password" data-i18n="wifi.password">Password (PSK):</label>
-                <input type="password" id="password" placeholder="Password (optional)" data-i18n-placeholder="wifi.passwordPlaceholder">
+            <div id="station-section">
+                <button id="scan-btn" class="btn" onclick="scanWifi()" data-i18n="action.scanWifi">Scan Wi-Fi Networks</button>
+                <div class="form-group">
+                    <label for="ssid" data-i18n="wifi.networkName">Network Name (SSID):</label>
+                    <select id="ssid-select" style="display:none;" onchange="document.getElementById('ssid').value=this.value;">
+                        <option value="" data-i18n="wifi.selectNetwork">Select a network...</option>
+                    </select>
+                    <input type="text" id="ssid" placeholder="Enter your SSID" data-i18n-placeholder="wifi.ssidPlaceholder">
+                </div>
+                <div class="form-group">
+                    <label for="password" data-i18n="wifi.password">Password (PSK):</label>
+                    <input type="password" id="password" placeholder="Password (optional)" data-i18n-placeholder="wifi.passwordPlaceholder">
+                </div>
+                <button class="btn" onclick="connectWifi()" data-i18n="action.connectRestart">Connect & Restart</button>
+                <div id="stored-network-block" style="display:none; margin-top:10px;">
+                    <button class="btn" style="background:#6c757d;" onclick="useStoredNetwork()"><span data-i18n="action.useStoredNetwork">Back to the stored network</span> <span id="stored-network-name"></span></button>
+                </div>
             </div>
-            <button class="btn" onclick="connectWifi()" data-i18n="action.connectRestart">Connect & Restart</button>
+            <div id="ap-section" style="display:none;">
+                <div class="form-group">
+                    <label for="ap-ssid" data-i18n="wifi.apName">Access point name (SSID):</label>
+                    <input type="text" id="ap-ssid" maxlength="32">
+                </div>
+                <div class="form-group">
+                    <label for="ap-password" data-i18n="wifi.apPassword">Password (8 to 63 characters):</label>
+                    <input type="password" id="ap-password" maxlength="63" autocomplete="new-password">
+                    <small id="ap-key-hint" style="color:#666; display:none;" data-i18n="wifi.apKeyKept">Leave the password empty to keep the stored one.</small>
+                </div>
+                <small style="color:#666; display:block; margin-bottom:10px;" data-i18n="wifi.apDescription">The stick runs its own WPA2 access point and joins no network. KNXnet/IP tunnelling runs over it at 192.168.4.1; IP routing does not. Lost the password? Hold the button for more than 2 seconds: the open setup access point "TUL AP …" opens until the next restart, without KNXnet/IP.</small>
+                <button class="btn" onclick="saveApMode()" data-i18n="action.saveRestart">Save & Restart</button>
+            </div>
             <hr style="margin: 20px 0; border: 0; border-top: 1px solid #ccc;">
-            <button class="btn" style="background-color: #ef4444;" onclick="startApMode()" data-i18n="action.restartAp">Restart as Access Point (AP)</button>
+            <button class="btn" style="background-color: #ef4444;" onclick="startApMode()" data-i18n="action.clearWifi">Clear Wi-Fi Settings</button>
         </div>
     </div>
 
@@ -359,7 +382,7 @@ const char index_html[] PROGMEM = R"rawliteral(
             en: {
                 'wifi.searching': 'Searching...', 'wifi.scanTimeout': 'Scan timed out!', 'wifi.scanError': 'Error scanning networks!', 'wifi.ssidRequired': 'SSID cannot be empty!', 'wifi.configurationSaved': 'Configuration saved. The gateway will now restart.', 'error.prefix': 'Error: ', 'wifi.sendError': 'Error sending request!',
                 'update.currentIsLatest': 'Current version is the latest ({latest}).', 'update.loadingManifest': 'Loading manifest…', 'update.availableMessage': 'Update available: {latest} (current {current}).', 'update.installing': 'Installing… {progress} / {total} bytes', 'update.done': 'Success — the gateway is restarting. The page will reload automatically.', 'update.unknownError': 'unknown', 'update.confirm': 'Install the online update now? The gateway will restart afterwards.', 'update.startError': 'Error starting update: {error}',
-                'recovery.confirm': 'Restart into the recovery system? The gateway is offline until you start the application again or reconnect the KNX bus.', 'recovery.restarting': 'Restarting into recovery. Reload this address in about 20 seconds.', 'recovery.failed': 'Recovery not available: {error}', 'firmware.onlineUpdateDescriptionRecovery': 'Checks install.busware.de/ip4knx/ for a newer version. Install it with the recovery system below.', 'ota.calculatingMd5': 'Calculating MD5…', 'ota.md5Failed': 'MD5 calculation failed: {error}', 'ota.uploading': 'MD5 {md5} — uploading…', 'ota.success': 'OTA successful — the gateway will restart in about 2 seconds.', 'ota.failed': 'OTA failed (HTTP {status})', 'ota.networkError': 'OTA: network error during upload.', 'knx.toggleError': 'Error changing programming mode!', 'knx.active': 'ACTIVE', 'knx.off': 'OFF', 'knx.routingActive': 'Active', 'knx.routingOff': 'Off until a physical address is set (tunnelling works)', 'knx.resetConfirm': 'Delete the stored KNX configuration (physical address, tunnel addresses, routing settings) and restart the gateway? ETS has to program the device again afterwards. Wi-Fi settings are kept.', 'knx.resetDone': 'KNX configuration deleted. The gateway restarts now.', 'knx.resetError': 'Could not reset the KNX configuration.', 'wifi.clearConfirm': 'Delete Wi-Fi credentials and restart the gateway permanently in AP mode?', 'wifi.cleared': 'Wi-Fi credentials deleted. The gateway will now restart in AP mode.',
+                'recovery.confirm': 'Restart into the recovery system? The gateway is offline until you start the application again or reconnect the KNX bus.', 'recovery.restarting': 'Restarting into recovery. Reload this address in about 20 seconds.', 'recovery.failed': 'Recovery not available: {error}', 'firmware.onlineUpdateDescriptionRecovery': 'Checks install.busware.de/ip4knx/ for a newer version. Install it with the recovery system below.', 'ota.calculatingMd5': 'Calculating MD5…', 'ota.md5Failed': 'MD5 calculation failed: {error}', 'ota.uploading': 'MD5 {md5} — uploading…', 'ota.success': 'OTA successful — the gateway will restart in about 2 seconds.', 'ota.failed': 'OTA failed (HTTP {status})', 'ota.networkError': 'OTA: network error during upload.', 'knx.toggleError': 'Error changing programming mode!', 'knx.active': 'ACTIVE', 'knx.off': 'OFF', 'knx.routingActive': 'Active', 'knx.routingOff': 'Off until a physical address is set (tunnelling works)', 'knx.resetConfirm': 'Delete the stored KNX configuration (physical address, tunnel addresses, routing settings) and restart the gateway? ETS has to program the device again afterwards. Wi-Fi settings are kept.', 'knx.resetDone': 'KNX configuration deleted. The gateway restarts now.', 'knx.resetError': 'Could not reset the KNX configuration.', 'wifi.clearConfirm': 'Delete the Wi-Fi settings (network and own access point) and restart into the open setup access point?', 'wifi.cleared': 'Wi-Fi settings deleted. The gateway now restarts into the setup access point.', 'knx.routingNotOnAp': 'Off on the access point (tunnelling only)',
                 'ethernet.wifiOff': 'off (Ethernet active)', 'ethernet.noCable': 'No cable', 'ethernet.connected': 'Connected', 'ethernet.activeForKnx': 'Connected, active for KNX',
                 'ncn.v20v': 'V20V linear voltage regulator within its normal operating range', 'ncn.vdd2': 'DC2 regulator within its normal operating range', 'ncn.vbus': 'KNX bus voltage within its normal range', 'ncn.vfilt': 'Tank capacitor within its normal operating range', 'ncn.xtal': 'Crystal oscillator frequency within its normal range',
                 'ncn.stateConnected': 'Connected', 'ncn.stateDisconnected': 'No response', 'ncn.stateBusmonitor': 'Bus monitor', 'ncn.stateUninitialized': 'No bus detected', 'ncn.stateNoLayer': 'Not initialized', 'ncn.unknownNoConnection': 'Unknown — no connection to the NCN5130',
@@ -368,7 +391,10 @@ const char index_html[] PROGMEM = R"rawliteral(
                 'ncn.noBusVoltageHint': '<b>No bus voltage (VBUS).</b> The transceiver is responding, but the KNX bus is not supplying voltage — telegrams can neither be received nor sent.',
                 'ncn.modeNormal': 'Normal', 'ncn.modeStop': 'Stop', 'ncn.modeSync': 'Sync', 'ncn.modePowerUp': 'Power-Up',
                 'ncn.selfTestOk': 'OK', 'ncn.selfTestOkNoVbus': 'OK (no VBUS!)', 'ncn.selfTestNoUart': 'FAIL (no NCN UART response)', 'ncn.selfTestNoDl': 'FAIL (no DL layer)', 'ncn.selfTestPending': 'pending',
-                'knx.yes': 'Yes', 'knx.no': 'No', 'status.apMode': 'AP Mode Active', 'status.wifiConnected': 'Wi-Fi Connected', 'status.wifiDisconnected': 'Wi-Fi Disconnected', 'status.ethernetActive': 'Ethernet Active', 'status.wifiStandby': 'Wi-Fi Standby'
+                'knx.yes': 'Yes', 'knx.no': 'No', 'status.apMode': 'AP Mode Active', 'status.wifiConnected': 'Wi-Fi Connected', 'status.wifiDisconnected': 'Wi-Fi Disconnected', 'status.ethernetActive': 'Ethernet Active', 'status.wifiStandby': 'Wi-Fi Standby',
+                'wifi.apPasswordRequired': 'Enter a password for the access point (8 to 63 characters).', 'wifi.apPasswordInvalid': 'The password needs 8 to 63 characters: letters, digits, spaces and common symbols, no umlauts.',
+                'wifi.apConfirm': 'Restart as access point "{ssid}"? The gateway then leaves its Wi-Fi network; KNXnet/IP tunnelling runs over the access point only.', 'wifi.apSaved': 'Saved. The gateway restarts as access point "{ssid}". Join that network with the password and open http://192.168.4.1/.',
+                'wifi.useStoredConfirm': 'Restart and join the stored network "{ssid}"?', 'status.apOperating': 'Access Point Active ({clients} connected)'
             },
             de: {
                 'wifi.settingsTitle': 'Für WLAN-Einstellungen klicken', 'status.connected': 'Verbunden',
@@ -392,11 +418,17 @@ const char index_html[] PROGMEM = R"rawliteral(
                 'firmware.manualDescription': 'firmware.bin hochladen. Der Browser berechnet und prüft die MD5-Prüfsumme; bei einer Abweichung wird die Boot-Partition nicht umgestellt (Anti-Brick).', 'action.uploadFirmware': 'Firmware hochladen',
                 'hardware.info': 'Hardware-Info', 'hardware.processor': 'Prozessor:', 'hardware.clockSpeed': 'Taktfrequenz:', 'hardware.totalRam': 'RAM (gesamt):', 'hardware.freeRam': 'RAM (frei):',
                 'footer.firmware': 'TUL/TUL32 KNX/IP-Gateway-Firmware', 'footer.basedOn': 'basierend auf', 'footer.repository': 'GitHub-Repository', 'wifi.configuration': 'WLAN-Konfiguration',
-                'wifi.networkName': 'Netzwerkname (SSID):', 'wifi.ssidPlaceholder': 'SSID eingeben', 'wifi.password': 'Passwort (PSK):', 'wifi.passwordPlaceholder': 'Passwort (optional)', 'action.connectRestart': 'Verbinden & neu starten', 'action.restartAp': 'Als Access Point (AP) neu starten',
+                'wifi.networkName': 'Netzwerkname (SSID):', 'wifi.ssidPlaceholder': 'SSID eingeben', 'wifi.password': 'Passwort (PSK):', 'wifi.passwordPlaceholder': 'Passwort (optional)', 'action.connectRestart': 'Verbinden & neu starten', 'action.clearWifi': 'WLAN-Einstellungen löschen',
+                'wifi.operatingMode': 'Betriebsart:', 'wifi.modeStation': 'WLAN beitreten', 'wifi.modeAp': 'Eigener Zugangspunkt (vor Ort, ohne vorhandenes WLAN)', 'wifi.apName': 'Name des Zugangspunkts (SSID):', 'wifi.apPassword': 'Passwort (8 bis 63 Zeichen):', 'wifi.apKeyKept': 'Passwort leer lassen, um das gespeicherte zu behalten.',
+                'wifi.apDescription': 'Der Stick betreibt einen eigenen WPA2-Zugangspunkt und tritt keinem WLAN bei. KNXnet/IP-Tunneling läuft darüber unter 192.168.4.1, IP-Routing nicht. Passwort vergessen? Taster länger als 2 Sekunden halten: Bis zum nächsten Neustart öffnet der offene Einrichtungs-Zugangspunkt „TUL AP …“, ohne KNXnet/IP.',
+                'action.saveRestart': 'Speichern & neu starten', 'action.useStoredNetwork': 'Zurück zum gespeicherten WLAN',
+                'wifi.apPasswordRequired': 'Bitte ein Passwort für den Zugangspunkt eingeben (8 bis 63 Zeichen).', 'wifi.apPasswordInvalid': 'Das Passwort braucht 8 bis 63 Zeichen: Buchstaben, Ziffern, Leerzeichen und übliche Sonderzeichen, keine Umlaute.',
+                'wifi.apConfirm': 'Als Zugangspunkt „{ssid}“ neu starten? Das Gateway verlässt dann sein WLAN; KNXnet/IP-Tunneling läuft nur noch über den Zugangspunkt.', 'wifi.apSaved': 'Gespeichert. Das Gateway startet als Zugangspunkt „{ssid}“ neu. Mit dem Passwort diesem WLAN beitreten und http://192.168.4.1/ öffnen.',
+                'wifi.useStoredConfirm': 'Neu starten und dem gespeicherten WLAN „{ssid}“ beitreten?', 'status.apOperating': 'Zugangspunkt aktiv ({clients} verbunden)',
                 'wifi.selectNetwork': 'Wählen Sie ein Netzwerk...', 'action.scanWifi': 'WLAN Netzwerke suchen', 'update.unknown': 'Stand unbekannt — Suche starten.',
                 'wifi.searching': 'Suche läuft...', 'wifi.scanTimeout': 'Scan-Timeout!', 'wifi.scanError': 'Fehler beim Scannen!', 'wifi.ssidRequired': 'SSID darf nicht leer sein!', 'wifi.configurationSaved': 'Konfiguration gespeichert. Das Gateway startet nun neu.', 'error.prefix': 'Fehler: ', 'wifi.sendError': 'Fehler beim Senden!',
                 'update.currentIsLatest': 'Aktuelle Version ist die neueste ({latest}).', 'update.loadingManifest': 'Manifest wird geladen…', 'update.availableMessage': 'Update verfügbar: {latest} (aktuell {current}).', 'update.installing': 'Installation läuft… {progress} / {total} Bytes', 'update.done': 'Erfolgreich — Gateway startet neu. Seite lädt automatisch.', 'update.unknownError': 'unbekannt', 'update.confirm': 'Online-Update jetzt installieren? Das Gateway startet anschließend neu.', 'update.startError': 'Fehler beim Starten: {error}',
-                'recovery.confirm': 'In das Recovery-System neu starten? Das Gateway ist offline, bis Sie die Anwendung wieder starten oder den KNX-Bus neu anschließen.', 'recovery.restarting': 'Neustart in das Recovery-System. Diese Adresse in etwa 20 Sekunden neu laden.', 'recovery.failed': 'Recovery nicht verfügbar: {error}', 'firmware.onlineUpdateDescriptionRecovery': 'Prüft install.busware.de/ip4knx/ auf eine neuere Version. Installiert wird sie über das Recovery-System unten.', 'firmware.recoveryTitle': 'Firmware installieren', 'firmware.recoveryDescription': 'Dieses Gerät installiert Firmware über sein Recovery-System: in das Recovery-System neu starten, dort unter „Install from busware“ auf „Check online“ drücken und das Image wählen – das Gerät lädt und prüft es selbst. Ohne diese Seite: Taster S1 beim Anschließen des KNX-Busses drücken und 5 Sekunden gedrückt halten.', 'action.restartRecovery': 'In Recovery neu starten', 'ota.noFile': 'Keine Datei ausgewählt.', 'ota.calculatingMd5': 'Berechne MD5…', 'ota.md5Failed': 'MD5-Berechnung fehlgeschlagen: {error}', 'ota.uploading': 'MD5 {md5} — Upload läuft…', 'ota.success': 'OTA erfolgreich — Gateway startet neu in ~2 s.', 'ota.failed': 'OTA fehlgeschlagen (HTTP {status})', 'ota.networkError': 'OTA: Netzwerkfehler beim Upload.', 'knx.toggleError': 'Fehler beim Umschalten des Programmier-Modus!', 'knx.active': 'AKTIV', 'knx.off': 'AUS', 'knx.ipRouting': 'IP-Routing:', 'knx.routingActive': 'Aktiv', 'knx.routingOff': 'Aus, bis eine physikalische Adresse vergeben ist (Tunneling funktioniert)', 'knx.storedConfig': 'Gespeicherte Konfiguration:', 'action.resetKnxConfig': 'Zurücksetzen', 'knx.resetConfirm': 'Gespeicherte KNX-Konfiguration (physikalische Adresse, Tunnel-Adressen, Routing-Einstellungen) löschen und das Gateway neu starten? Die ETS muss das Gerät danach neu programmieren. Die WLAN-Einstellungen bleiben erhalten.', 'knx.resetDone': 'KNX-Konfiguration gelöscht. Das Gateway startet jetzt neu.', 'knx.resetError': 'Die KNX-Konfiguration konnte nicht zurückgesetzt werden.', 'wifi.clearConfirm': 'WLAN-Daten löschen und Gateway dauerhaft im AP-Modus neustarten?', 'wifi.cleared': 'WLAN-Daten gelöscht. Das Gateway startet nun im AP-Modus neu.',
+                'recovery.confirm': 'In das Recovery-System neu starten? Das Gateway ist offline, bis Sie die Anwendung wieder starten oder den KNX-Bus neu anschließen.', 'recovery.restarting': 'Neustart in das Recovery-System. Diese Adresse in etwa 20 Sekunden neu laden.', 'recovery.failed': 'Recovery nicht verfügbar: {error}', 'firmware.onlineUpdateDescriptionRecovery': 'Prüft install.busware.de/ip4knx/ auf eine neuere Version. Installiert wird sie über das Recovery-System unten.', 'firmware.recoveryTitle': 'Firmware installieren', 'firmware.recoveryDescription': 'Dieses Gerät installiert Firmware über sein Recovery-System: in das Recovery-System neu starten, dort unter „Install from busware“ auf „Check online“ drücken und das Image wählen – das Gerät lädt und prüft es selbst. Ohne diese Seite: Taster S1 beim Anschließen des KNX-Busses drücken und 5 Sekunden gedrückt halten.', 'action.restartRecovery': 'In Recovery neu starten', 'ota.noFile': 'Keine Datei ausgewählt.', 'ota.calculatingMd5': 'Berechne MD5…', 'ota.md5Failed': 'MD5-Berechnung fehlgeschlagen: {error}', 'ota.uploading': 'MD5 {md5} — Upload läuft…', 'ota.success': 'OTA erfolgreich — Gateway startet neu in ~2 s.', 'ota.failed': 'OTA fehlgeschlagen (HTTP {status})', 'ota.networkError': 'OTA: Netzwerkfehler beim Upload.', 'knx.toggleError': 'Fehler beim Umschalten des Programmier-Modus!', 'knx.active': 'AKTIV', 'knx.off': 'AUS', 'knx.ipRouting': 'IP-Routing:', 'knx.routingActive': 'Aktiv', 'knx.routingOff': 'Aus, bis eine physikalische Adresse vergeben ist (Tunneling funktioniert)', 'knx.storedConfig': 'Gespeicherte Konfiguration:', 'action.resetKnxConfig': 'Zurücksetzen', 'knx.resetConfirm': 'Gespeicherte KNX-Konfiguration (physikalische Adresse, Tunnel-Adressen, Routing-Einstellungen) löschen und das Gateway neu starten? Die ETS muss das Gerät danach neu programmieren. Die WLAN-Einstellungen bleiben erhalten.', 'knx.resetDone': 'KNX-Konfiguration gelöscht. Das Gateway startet jetzt neu.', 'knx.resetError': 'Die KNX-Konfiguration konnte nicht zurückgesetzt werden.', 'wifi.clearConfirm': 'WLAN-Einstellungen (Netzwerk und eigener Zugangspunkt) löschen und in den offenen Einrichtungs-Zugangspunkt neu starten?', 'wifi.cleared': 'WLAN-Einstellungen gelöscht. Das Gateway startet jetzt in den Einrichtungs-Zugangspunkt neu.', 'knx.routingNotOnAp': 'Aus am Zugangspunkt (nur Tunneling)',
                 'knx.yes': 'Ja', 'knx.no': 'Nein', 'status.apMode': 'AP Modus Aktiv', 'status.wifiConnected': 'WLAN Verbunden', 'status.wifiDisconnected': 'WLAN Getrennt', 'status.ethernetActive': 'Ethernet Aktiv', 'status.wifiStandby': 'WLAN Standby'
             }
         };
@@ -466,8 +498,67 @@ const char index_html[] PROGMEM = R"rawliteral(
             setLanguage(saved || browserLanguage);
         }
 
-        function openWifiModal() { document.getElementById('wifiModal').style.display = 'block'; }
+        // The dialog opens on the stored operating mode. The access point key is
+        // never sent to the browser, only whether one is stored.
+        function openWifiModal() {
+            const d = lastStatusData || {};
+            const ap = d.ap || {};
+            const apMode = d.wifi_mode === 'access_point';
+            document.getElementById('mode-ap').checked = apMode;
+            document.getElementById('mode-station').checked = !apMode;
+            document.getElementById('ap-ssid').value = ap.ssid || '';
+            document.getElementById('ap-password').value = '';
+            document.getElementById('ap-key-hint').style.display = ap.key_set ? 'block' : 'none';
+            document.getElementById('stored-network-block').style.display = (apMode && d.sta_ssid) ? 'block' : 'none';
+            document.getElementById('stored-network-name').innerText = d.sta_ssid ? '(' + d.sta_ssid + ')' : '';
+            showWifiMode();
+            document.getElementById('wifiModal').style.display = 'block';
+        }
         function closeWifiModal() { document.getElementById('wifiModal').style.display = 'none'; }
+
+        function showWifiMode() {
+            const ap = document.getElementById('mode-ap').checked;
+            document.getElementById('station-section').style.display = ap ? 'none' : '';
+            document.getElementById('ap-section').style.display = ap ? '' : 'none';
+        }
+
+        function postWifiMode(formData, savedMessage) {
+            fetch('/api/wifi/mode', { method: 'POST', body: formData })
+                .then(r => r.json())
+                .then(d => {
+                    if (d.status === 'ok') {
+                        alert(savedMessage);
+                        closeWifiModal();
+                    } else {
+                        alert(t('error.prefix') + d.error);
+                    }
+                }).catch(e => alert(t('wifi.sendError')));
+        }
+
+        function saveApMode() {
+            const ssid = document.getElementById('ap-ssid').value;
+            const pass = document.getElementById('ap-password').value;
+            const ap = (lastStatusData && lastStatusData.ap) || {};
+            // WPA2 passphrase: 8 to 63 printable ASCII characters. The device
+            // checks again; this only saves a round trip.
+            if (pass.length === 0 && !ap.key_set) { alert(t('wifi.apPasswordRequired')); return; }
+            if (pass.length > 0 && (pass.length < 8 || pass.length > 63 || /[^\x20-\x7e]/.test(pass))) { alert(t('wifi.apPasswordInvalid')); return; }
+            const name = ssid || ap.ssid || '';
+            if (!confirm(t('wifi.apConfirm', {ssid: name}))) return;
+            let formData = new URLSearchParams();
+            formData.append('mode', 'access_point');
+            formData.append('ssid', ssid);
+            formData.append('password', pass);
+            postWifiMode(formData, t('wifi.apSaved', {ssid: name}));
+        }
+
+        function useStoredNetwork() {
+            const ssid = (lastStatusData && lastStatusData.sta_ssid) || '';
+            if (!confirm(t('wifi.useStoredConfirm', {ssid: ssid}))) return;
+            let formData = new URLSearchParams();
+            formData.append('mode', 'station');
+            postWifiMode(formData, t('wifi.configurationSaved'));
+        }
         
         function renderNets(data) {
             let uniqueNets = {};
@@ -853,6 +944,11 @@ const char index_html[] PROGMEM = R"rawliteral(
                 badge.className = 'status-badge status-online';
                 badge.style.backgroundColor = '#0288d1';
                 badge.style.color = '#ffffff';
+            } else if (data.ap && data.ap.operating) {
+                // The protected access point of the operating mode: the
+                // gateway is up, its network is the access point itself.
+                badge.innerText = t('status.apOperating', {clients: data.ap.clients});
+                badge.className = 'status-badge status-online';
             } else if (eth.active) {
                 // The cable carries the gateway and the radio is parked on
                 // purpose. Reporting that as "disconnected" sent people
@@ -913,7 +1009,10 @@ const char index_html[] PROGMEM = R"rawliteral(
                     document.getElementById('knx_configured').innerText = data.knx_configured ? t('knx.yes') : t('knx.no');
                     document.getElementById('knx_pa').innerText = data.knx_pa;
                     if (data.knx_routing !== undefined)
-                        document.getElementById('knx_routing').innerText = data.knx_routing ? t('knx.routingActive') : t('knx.routingOff');
+                        document.getElementById('knx_routing').innerText =
+                            data.knx_routing ? t('knx.routingActive')
+                            : (data.ap && data.ap.operating) ? t('knx.routingNotOnAp')
+                            : t('knx.routingOff');
                     if (data.prog_mode !== undefined) applyProgMode(data.prog_mode);
                     document.getElementById('knx_led_pin').innerText = data.knx_led_pin;
                     document.getElementById('knx_btn_pin').innerText = data.knx_btn_pin;

@@ -46,14 +46,19 @@ public:
     // Most datagrams waiting in the receive buffer at once since boot.
     uint32_t udpRxBacklogPeak() const { return _udpRxBacklogPeak; }
     // KNXnet/IP datagrams dropped since boot because they came in over the
-    // SoftAP, the open setup network (see udpReceive()).
+    // SoftAP: all of them on the open setup network, routing on the protected
+    // access point (see udpReceive()).
     uint32_t udpRxFromSoftAp() const { return _udpRxFromSoftAp; }
     // Datagrams held back since boot because their route led out over the
-    // SoftAP (see udpSendInCore()).
+    // SoftAP: all of them on the open setup network, multicast on the
+    // protected access point (see udpSendInCore()).
     uint32_t udpTxToSoftAp() const { return _udpTxToSoftAp; }
     // Datagrams the IP stack refused to send since boot.
     uint32_t udpTxFailed() const { return _udpTxFailed; }
     void multicastTtl(uint8_t ttl) override { _multicastTtl = ttl; }
+    // No KNXnet/IP routing while the protected access point carries KNXnet/IP:
+    // tunnelling only there (see esp32_platform.cpp).
+    bool ipRoutingAvailable() override;
 
     //memory
     uint8_t* getEepromBuffer(uint32_t size);

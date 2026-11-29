@@ -125,8 +125,10 @@ IpParameterObject::IpParameterObject(DeviceObject& deviceObject, Platform& platf
                 }
 
                 // Was a fixed 0x0001, which denied tunnelling and routing. Same families and the
-                // same routing condition as the service families DIB. (upstream 8a8f2d1)
-                pushWord(KnxIpSupportedServiceDIB::deviceCapabilities(io->_deviceObject.individualAddressProgrammed()), data);
+                // same routing condition as the service families DIB (IpDataLinkLayer::routingActive()):
+                // a programmed address, and a network that can carry routing. (upstream 8a8f2d1)
+                pushWord(KnxIpSupportedServiceDIB::deviceCapabilities(
+                             io->_deviceObject.individualAddressProgrammed() && io->_platform.ipRoutingAvailable()), data);
                 return 1;
             }),
         new DataProperty(PID_FRIENDLY_NAME, true, PDT_UNSIGNED_CHAR, 30, ReadLv3 | WriteLv3),

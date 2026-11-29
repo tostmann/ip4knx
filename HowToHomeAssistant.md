@@ -197,9 +197,10 @@ address, and Home Assistant's tunnel does not follow it there.
   recovers on its own, the fault is on the gateway/Wi-Fi side (check Wi-Fi
   signal and your router's DHCP lease time); if only a Home Assistant restart
   helps, the fault is on the host side.
-* **No answer while connected to `TUL AP …`:** the stick's own access point is
-  for setup only and carries no KNXnet/IP. Use the stick's address in your
-  Wi-Fi network or on the cable.
+* **No answer while connected to `TUL AP …`:** the stick's open setup access
+  point carries no KNXnet/IP. Use the stick's address in your Wi-Fi network or
+  on the cable, or switch the stick to its own protected access point (README,
+  Access Point Mode), which carries KNXnet/IP tunnelling.
 * **KNX IP Secure** (secure tunneling or routing) is not supported by ip4knx.
   KNX Data Secure has not been tested with ip4knx.
 

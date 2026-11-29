@@ -9,6 +9,7 @@
 #include "ImprovWiFiLibrary.h"
 #endif
 #include "nvs_flash.h"
+#include "nvs.h"      // the operating-mode setting (namespace "wifimode")
 #include "busware/usb_reset_guard.h"
 #include <esp_system.h>   // esp_reset_reason()
 
@@ -48,6 +49,170 @@ static const char* deviceHostname() {
         }
     }
     return name;
+}
+
+// === Operating mode: join a Wi-Fi network, or run the stick's own access point
+// "Access point" is for installers on site with no network to join: the stick
+// runs a WPA2 access point with a key the user set, and KNXnet/IP tunnelling
+// runs over it — ETS on a laptop that joins it. It is a mode of its own, not a
+// fallback: no station runs beside it, so nothing takes the radio off the
+// access point's channel and there is no second interface to forward between.
+// The open setup access point ("TUL AP xxxx") stays what it was: setup only,
+// with KNXnet/IP dropped there (esp32_platform.cpp).
+//
+// The setting lives in NVS and takes effect at the next start; the web UI
+// restarts after saving it. An erased NVS (TULX factory reset) reads as
+// "station", the state every stick ships in.
+#define WIFI_MODE_NVS_NS "wifimode"
+enum WifiOpMode : uint8_t { WIFI_OP_STATION = 0, WIFI_OP_ACCESS_POINT = 1 };
+
+// NVS says "access point" and holds a valid key. Cleared at runtime only when
+// Improv provisions a network, which is the user choosing the station.
+static volatile bool apOpConfigured = false;
+// Name and key of the protected access point. Written once in setup(), before
+// anything that reads them runs; a change goes to NVS and needs a restart.
+static String apOpSsid;
+static String apOpPsk;
+// For the web UI, whatever the mode: the stored access point name (or the
+// default one) and whether a valid key is stored. Also written once in setup().
+static String apStoredSsid;
+static bool   apKeyStored = false;
+// The station network stored in the driver, read once in setup(), so the web
+// UI can offer the way back from the access point to it.
+static String staStoredSsid;
+// True only while the radio runs the protected access point. The lwIP thread
+// reads it through knxUseSoftAp(), so it is cleared before any open access
+// point goes up and set only once the driver reports the key in place.
+static volatile bool apOperating = false;
+
+// WPA2 passphrase: 8 to 63 printable ASCII characters (IEEE 802.11i).
+static bool apPassphraseValid(const String& p) {
+    if (p.length() < 8 || p.length() > 63) return false;
+    for (size_t i = 0; i < p.length(); i++) {
+        const uint8_t c = (uint8_t)p[i];
+        if (c < 0x20 || c > 0x7E) return false;
+    }
+    return true;
+}
+
+// SSID: 1 to 32 octets without control characters.
+static bool apSsidValid(const String& s) {
+    if (s.length() < 1 || s.length() > 32) return false;
+    for (size_t i = 0; i < s.length(); i++) {
+        const uint8_t c = (uint8_t)s[i];
+        if (c < 0x20 || c == 0x7F) return false;
+    }
+    return true;
+}
+
+// Same suffix as the setup access point "TUL AP xxxx", but a name of its own:
+// a laptop that remembers the open setup network must not take the protected
+// one for it.
+static String defaultOperatingApSsid() {
+    uint8_t m[6] = {0};
+    char buf[16];
+    if (esp_read_mac(m, ESP_MAC_WIFI_SOFTAP) == ESP_OK) {
+        snprintf(buf, sizeof(buf), "TUL KNX %02X%02X", m[4], m[5]);
+    } else {
+        snprintf(buf, sizeof(buf), "TUL KNX");
+    }
+    return String(buf);
+}
+
+// Stored name and key, whatever the mode. Either may be empty.
+static void wifiModeRead(uint8_t& mode, String& ssid, String& psk) {
+    mode = WIFI_OP_STATION;
+    ssid = "";
+    psk = "";
+    nvs_handle_t h;
+    if (nvs_open(WIFI_MODE_NVS_NS, NVS_READONLY, &h) != ESP_OK) {
+        return;   // never saved: station
+    }
+    char s[33] = {0};
+    char k[64] = {0};
+    size_t sl = sizeof(s);
+    size_t kl = sizeof(k);
+    nvs_get_u8(h, "mode", &mode);
+    if (nvs_get_str(h, "ssid", s, &sl) == ESP_OK) ssid = s;
+    if (nvs_get_str(h, "psk", k, &kl) == ESP_OK) psk = k;
+    nvs_close(h);
+}
+
+static void wifiModeLoad() {
+    uint8_t mode;
+    String ssid, psk;
+    wifiModeRead(mode, ssid, psk);
+    apStoredSsid = apSsidValid(ssid) ? ssid : defaultOperatingApSsid();
+    apKeyStored = apPassphraseValid(psk);
+    if (mode != WIFI_OP_ACCESS_POINT) {
+        return;
+    }
+    if (!apPassphraseValid(psk)) {
+        // Never written that way by this firmware; refuse rather than open up.
+        Serial.println("Access point mode: no valid key stored - running as station");
+        return;
+    }
+    apOpSsid = apSsidValid(ssid) ? ssid : defaultOperatingApSsid();
+    apOpPsk = psk;
+    apOpConfigured = true;
+}
+
+// ssid/psk nullptr = keep what is stored.
+static bool wifiModeSave(uint8_t mode, const char* ssid, const char* psk) {
+    nvs_handle_t h;
+    if (nvs_open(WIFI_MODE_NVS_NS, NVS_READWRITE, &h) != ESP_OK) {
+        return false;
+    }
+    esp_err_t err = nvs_set_u8(h, "mode", mode);
+    if (err == ESP_OK && ssid) err = nvs_set_str(h, "ssid", ssid);
+    if (err == ESP_OK && psk) err = nvs_set_str(h, "psk", psk);
+    if (err == ESP_OK) err = nvs_commit(h);
+    nvs_close(h);
+    return err == ESP_OK;
+}
+
+static bool wifiModeErase() {
+    nvs_handle_t h;
+    if (nvs_open(WIFI_MODE_NVS_NS, NVS_READWRITE, &h) != ESP_OK) {
+        return false;
+    }
+    esp_err_t err = nvs_erase_all(h);
+    if (err == ESP_OK) err = nvs_commit(h);
+    nvs_close(h);
+    return err == ESP_OK;
+}
+
+// Start the protected access point. KNXnet/IP may use it only once the radio
+// really runs it with the key: the flag follows what the driver reports, not
+// what was asked for.
+static bool startOperatingAp(const char* why) {
+    apOperating = false;
+    Serial.printf("Access point mode: starting \"%s\" (%s)\n", apOpSsid.c_str(), why);
+    WiFi.setAutoReconnect(false);   // no station in this mode; nothing may start one
+    WiFi.mode(WIFI_AP);
+    bool ok = WiFi.softAP(apOpSsid.c_str(), apOpPsk.c_str());
+    wifi_config_t conf = {};
+    ok = ok && esp_wifi_get_config(WIFI_IF_AP, &conf) == ESP_OK &&
+         conf.ap.authmode != WIFI_AUTH_OPEN;
+    if (!ok) {
+        Serial.println("Access point mode: the protected access point did not come up");
+        return false;
+    }
+    // WiFi.mode() started the access point with the configuration stored last,
+    // which may be the open setup network; softAP() put the key in only after
+    // that. Whoever joined in between goes, and comes back with the key.
+    esp_wifi_deauth_sta(0);
+    apOperating = true;
+    Serial.printf("Access point mode: WPA2, IP %s, KNXnet/IP tunnelling over the access point\n",
+                  WiFi.softAPIP().toString().c_str());
+    return true;
+}
+
+// KNXnet/IP runs over the SoftAP only while it is the protected access point,
+// never over the open setup network. Called by the KNX platform layer (weak
+// symbol in esp32_platform.cpp), also from the lwIP thread: a flag read.
+bool knxUseSoftAp() {
+    return apOperating;
 }
 
 #ifdef W5500_ETH
@@ -100,10 +265,14 @@ bool knxUseEthernet() {
 }
 
 // "Carrying the gateway" means associated AND holding an address — a STA can
-// sit in WL_CONNECTED with 0.0.0.0 after a lost DHCP lease.
+// sit in WL_CONNECTED with 0.0.0.0 after a lost DHCP lease. In the operating
+// mode "access point" the running protected access point carries it.
 static ActiveIf currentActiveIf() {
     if (knxUseEthernet()) {
         return IF_ETH;
+    }
+    if (apOperating) {
+        return IF_WIFI;
     }
     if (WiFi.status() == WL_CONNECTED && (uint32_t)WiFi.localIP() != 0) {
         return IF_WIFI;
@@ -211,7 +380,15 @@ static String deviceMacString() {
 static void wifiRadioPark(const char* why) {
     if (wifiOffForEth) return;
     Serial.printf("WiFi: radio off (%s)\n", why);
-    WiFi.disconnect(true /*wifioff*/, false /*keep stored credentials*/);
+    apOperating = false;   // the protected access point goes down with the radio
+    if (WiFi.getMode() & WIFI_MODE_AP) {
+        // The protected access point. disconnect() below would not stop it: it
+        // fails at esp_wifi_disconnect() without a station and never gets to
+        // switching the radio off. The stored credentials stay either way.
+        WiFi.mode(WIFI_OFF);
+    } else {
+        WiFi.disconnect(true /*wifioff*/, false /*keep stored credentials*/);
+    }
     wifiOffForEth = true;
     wifiResumedAt = 0;
 }
@@ -241,6 +418,36 @@ static void wifiRadioResume(const char* why, bool autoConnect = true) {
         WiFi.begin();              // stored credentials, if any
     }
 }
+
+#ifdef W5500_ETH
+extern bool isApMode;   // defined further down with the rest of the AP state
+
+// Nothing carries the gateway any more: bring the radio back the way the
+// operating mode wants it. The station path is wifiRadioResume(); the scan
+// and connect paths of the web UI keep using that one in either mode, since
+// they need the station.
+static void wifiRadioResumeForOperation(const char* why) {
+    if (!apOpConfigured) {
+        wifiRadioResume(why);
+        return;
+    }
+    // An open setup AP is left alone: the button opened it until the next
+    // restart (the way back in when the key is lost), or it stands in for a
+    // protected access point that did not come up. Its closing the protected
+    // one is exactly what makes "nothing carries" true here.
+    if (apOperating || isApMode) return;
+    // Otherwise also when the radio was not parked: the web UI may have woken
+    // the station for a scan, and that station is not the access point.
+    wifiOffForEth = false;
+    wifiResumedAt = 0;   // not a wake-up for the web UI: nothing to park again later
+    Serial.printf("WiFi: radio back on (%s)\n", why);
+    if (!startOperatingAp(why)) {
+        // Not to be left without any network: the stored one, if there is one.
+        wifiOffForEth = true;
+        wifiRadioResume(why);
+    }
+}
+#endif
 
 AsyncWebServer server(80);
 bool improvConnected = false;
@@ -302,6 +509,22 @@ static void quietStation(uint32_t maxMs = 3000) {
     Serial.println("WiFi: station still busy, going on anyway");
 }
 
+// Improv provisioned a network while the stick ran its own access point: that
+// is the user choosing the station. Switch over at once, the way the fallback
+// AP leaves when its network returns; the watchdog in loop() then sees the
+// link come up and rejoins the routing group on the station.
+static void leaveOperatingApForStation() {
+    apOperating = false;
+    apOpConfigured = false;
+    WiFi.softAPdisconnect(true);
+    WiFi.mode(WIFI_STA);
+    WiFi.setAutoReconnect(true);
+    wasConnected = false;
+    wifiDownSince = 0;
+    lastReconnectKick = 0;
+    Serial.println("Access point mode: left for the network Improv provisioned");
+}
+
 static bool onImprovConnectWiFi(const char *ssid, const char *password) {
     wifiRadioResume("Improv is (re)configuring WiFi", false);
     // A stored network out of reach kept the station "connecting", and Improv
@@ -310,6 +533,28 @@ static bool onImprovConnectWiFi(const char *ssid, const char *password) {
     quietStation();
     WiFi.setSleep(WIFI_PS_NONE);     // C6 rule: before every begin()
     const bool ok = improvConnectBackend.tryConnect(ssid, password);
+    if (ok && apOpConfigured) {
+        // Stored, so the next start is a station as well. A network
+        // provisioned in the early Improv window, before setup() opens the
+        // access point, keeps setup() from opening it at all.
+        if (!wifiModeSave(WIFI_OP_STATION, nullptr, nullptr)) {
+            Serial.println("Access point mode: could not store the station mode");
+        }
+        if (apOperating) {
+            leaveOperatingApForStation();
+        } else {
+            apOpConfigured = false;
+        }
+        return ok;
+    }
+    if (!ok && apOperating) {
+        // The protected access point carries on alone. tryConnect() switched
+        // the station on; a station retrying a network out of reach would take
+        // the radio off the access point's channel again and again.
+        quietStation();
+        WiFi.mode(WIFI_AP);
+        return ok;
+    }
     // In the fallback AP it stays off: loop() retries the network itself.
     WiFi.setAutoReconnect(!(isApMode && apModeIsFallback));
     return ok;
@@ -665,7 +910,7 @@ static bool hostAllowed(AsyncWebServerRequest *request) {
 #ifdef W5500_ETH
     if (ethPresent && h == ETH.localIP().toString()) return true;
 #endif
-    if (isApMode && h == WiFi.softAPIP().toString()) return true;
+    if ((isApMode || apOperating) && h == WiFi.softAPIP().toString()) return true;
     return false;
 }
 
@@ -673,7 +918,9 @@ static bool hostAllowed(AsyncWebServerRequest *request) {
 // returns. The provisioning AP is OPEN (no PSK) — anyone in RF range can join.
 // While it is active the web surface is onboarding-only: scan/connect/status
 // work, everything else is locked. allowInApMode=true exempts the onboarding
-// route itself (origin check still applies).
+// route itself (origin check still applies). The protected access point of the
+// operating mode "access point" is not that AP (isApMode stays false): joining
+// it takes the user's key, so it counts like the network a station joins.
 static bool mutationAllowed(AsyncWebServerRequest *request, bool allowInApMode = false) {
     if (!originAllowed(request)) {
         request->send(403, "application/json", "{\"error\":\"cross-origin request rejected\"}");
@@ -1038,6 +1285,11 @@ void setup() {
     Serial.setTxTimeoutMs(10);  // bound HWCDC write-stall when USB host is gone
 #endif
 
+    // The operating mode, before the early Improv window below: a network
+    // provisioned there is the user choosing the station, and the handler has
+    // to know what it is overriding. NVS is up already (initArduino()).
+    wifiModeLoad();
+
 #ifndef DISABLE_IMPROV
     // Setup Improv IMMEDIATELY - ESP Web Tools has only ~2s to detect it
     // after opening the serial port (which resets the device via USB-JTAG)
@@ -1166,6 +1418,12 @@ void setup() {
             ? strnlen(reinterpret_cast<const char*>(staConf.sta.ssid), sizeof(staConf.sta.ssid))
             : 0;
     bool hasCredentials = storedSsidLen > 0;
+    {
+        // 32 octets need not end in a NUL.
+        char ssidBuf[sizeof(staConf.sta.ssid) + 1] = {0};
+        memcpy(ssidBuf, staConf.sta.ssid, storedSsidLen);
+        staStoredSsid = ssidBuf;
+    }
     Serial.print("WiFi SSID length: ");
     Serial.println(storedSsidLen);
     Serial.print("WiFi PSK length: ");
@@ -1210,8 +1468,16 @@ void setup() {
                       ETH.localIP().toString().c_str());
 #endif
         wifiRadioPark("cable carries the gateway at boot");
-    } else if (!hasCredentials) {
-        Serial.println("No WiFi credentials stored - Starting AP immediately!");
+    } else if (apOpConfigured && startOperatingAp("operating mode at boot")) {
+        // Nothing else to do here: no station, no boot window to wait for.
+        // Started before knx.start() below, so the KNXnet/IP endpoint opens on
+        // the access point and its routing-group membership covers it.
+    } else if (!hasCredentials || apOpConfigured) {
+        // apOpConfigured here means the protected access point failed to come
+        // up. The open setup access point keeps the stick reachable instead.
+        Serial.println(apOpConfigured
+                           ? "Access point mode failed - Starting the setup AP instead!"
+                           : "No WiFi credentials stored - Starting AP immediately!");
         // AP_STA so the captive portal can scan() while broadcasting.
         WiFi.mode(WIFI_AP_STA);
         WiFi.disconnect();
@@ -1222,7 +1488,11 @@ void setup() {
         dnsServer.start(DNS_PORT, "*", WiFi.softAPIP());
         isApMode = true;
         apModeIsOnboarding = true;
-        apConnectAuthorized = true;   // onboarding: nothing to protect yet
+        // Onboarding: nothing to protect yet. Not so when the protected access
+        // point failed to come up: its key is stored, and anyone in radio range
+        // could otherwise set a key of their own — the button authorizes then,
+        // as in the fallback AP.
+        apConnectAuthorized = !apOpConfigured;
         Serial.print("AP IP Address: ");
         Serial.println(WiFi.softAPIP());
     } else {
@@ -1488,11 +1758,17 @@ void setup() {
             // the stored network, and esp_wifi_set_config would then refuse
             // the new credentials. The client is on the AP, so ending that try
             // costs nothing here; over the station it would cut this request.
+            // Joining a network is the operating mode "station". The access
+            // point's name and key stay stored for a later switch back.
+            if (!wifiModeSave(WIFI_OP_STATION, nullptr, nullptr)) {
+                request->send(500, "application/json", "{\"error\":\"could not store the operating mode\"}");
+                return;
+            }
             if (isApMode) quietStation();
             WiFi.persistent(true);
             WiFi.setSleep(WIFI_PS_NONE);   // C6: PS_NONE before every begin() (see setup)
             WiFi.begin(ssid.c_str(), pass.c_str());
-            
+
             request->send(200, "application/json", "{\"status\":\"ok\"}");
             
             pendingReboot = true;
@@ -1507,7 +1783,73 @@ void setup() {
         // neighbor could otherwise wipe the stored credentials.
         if (!mutationAllowed(request)) return;
         Serial.println("Received request to clear WiFi credentials and start AP mode.");
-        WiFi.disconnect(false, true); // Erase credentials
+        // Erasing goes through the station, and without a running one —
+        // the protected access point, or a radio parked for the cable —
+        // disconnect() fails before it erases anything. Start it first and
+        // wait until it runs (STA.begin() without connecting); the restart
+        // below sets the radio up afresh anyway.
+        // 1 s rather than the default 100 ms for disconnect(): the erase
+        // comes only after the station has let go of its network.
+        if (!WiFi.STA.begin() || !WiFi.disconnect(false, true, 1000)) {   // erase credentials
+            request->send(500, "application/json", "{\"error\":\"could not erase the Wi-Fi credentials\"}");
+            return;
+        }
+        // The access point's name and key go as well, or the restart would
+        // bring the protected access point back instead of the setup one.
+        if (!wifiModeErase()) {
+            request->send(500, "application/json", "{\"error\":\"could not erase the access point settings\"}");
+            return;
+        }
+        request->send(200, "application/json", "{\"status\":\"ok\"}");
+        pendingReboot = true;
+        rebootTime = millis();
+    });
+
+    // Operating mode: mode=station, or mode=access_point with ssid (optional,
+    // default "TUL KNX xxxx") and password (8 to 63 printable ASCII characters;
+    // empty keeps a valid stored one). Takes effect after the restart that
+    // follows. Allowed where /api/wifi/connect is: an installer standing at a
+    // fresh stick with no network around sets it up from the open setup AP.
+    server.on("/api/wifi/mode", HTTP_POST, [](AsyncWebServerRequest *request){
+        if (!mutationAllowed(request, apConnectAuthorized)) return;
+        const String mode = request->hasParam("mode", true) ? request->getParam("mode", true)->value() : "";
+        if (mode == "station") {
+            if (!wifiModeSave(WIFI_OP_STATION, nullptr, nullptr)) {
+                request->send(500, "application/json", "{\"error\":\"could not store the operating mode\"}");
+                return;
+            }
+            Serial.println("Operating mode: station (applied after the restart)");
+        } else if (mode == "access_point") {
+            String ssid = request->hasParam("ssid", true) ? request->getParam("ssid", true)->value() : "";
+            String pass = request->hasParam("password", true) ? request->getParam("password", true)->value() : "";
+            uint8_t storedMode;
+            String storedSsid, storedPsk;
+            wifiModeRead(storedMode, storedSsid, storedPsk);
+            // Empty fields keep what is stored: the name the web UI shows
+            // (stored or default, see apStoredSsid), and a valid stored key.
+            if (ssid.length() == 0) {
+                ssid = apSsidValid(storedSsid) ? storedSsid : defaultOperatingApSsid();
+            }
+            if (!apSsidValid(ssid)) {
+                request->send(400, "application/json", "{\"error\":\"access point name: 1 to 32 bytes, no control characters\"}");
+                return;
+            }
+            if (pass.length() == 0) {
+                pass = storedPsk;
+            }
+            if (!apPassphraseValid(pass)) {
+                request->send(400, "application/json", "{\"error\":\"password: 8 to 63 printable ASCII characters\"}");
+                return;
+            }
+            if (!wifiModeSave(WIFI_OP_ACCESS_POINT, ssid.c_str(), pass.c_str())) {
+                request->send(500, "application/json", "{\"error\":\"could not store the operating mode\"}");
+                return;
+            }
+            Serial.printf("Operating mode: access point \"%s\" (applied after the restart)\n", ssid.c_str());
+        } else {
+            request->send(400, "application/json", "{\"error\":\"mode must be station or access_point\"}");
+            return;
+        }
         request->send(200, "application/json", "{\"status\":\"ok\"}");
         pendingReboot = true;
         rebootTime = millis();
@@ -1775,11 +2117,36 @@ void setup() {
             json += "\"ip\":\"" + WiFi.softAPIP().toString() + "\",";
             json += "\"mac\":\"" + WiFi.softAPmacAddress() + "\",";
             json += "\"wifi_connected\":true,";
+        } else if (apOperating) {
+            json += "\"ssid\":\"" + jsonEscape(apOpSsid) + "\",";
+            json += "\"ip\":\"" + WiFi.softAPIP().toString() + "\",";
+            json += "\"mac\":\"" + WiFi.softAPmacAddress() + "\",";
+            json += "\"wifi_connected\":true,";
         } else {
             json += "\"ssid\":\"" + jsonEscape(WiFi.status() == WL_CONNECTED ? WiFi.SSID() : String("N/A")) + "\",";
             json += "\"ip\":\"" + WiFi.localIP().toString() + "\",";
             json += "\"mac\":\"" + deviceMacString() + "\",";
             json += "\"wifi_connected\":" + String(WiFi.status() == WL_CONNECTED ? "true" : "false") + ",";
+        }
+        // Operating mode as stored, and the protected access point. The key
+        // itself is never reported, only whether a valid one is stored.
+        json += "\"wifi_mode\":\"" + String(apOpConfigured ? "access_point" : "station") + "\",";
+        json += "\"ap\":{\"operating\":" + String(apOperating ? "true" : "false") +
+                ",\"ssid\":\"" + jsonEscape(apStoredSsid) + "\"" +
+                ",\"key_set\":" + String(apKeyStored ? "true" : "false") +
+                ",\"clients\":" + String((apOperating || isApMode) ? WiFi.softAPgetStationNum() : 0) + "},";
+        {
+            // Live where the driver can say it: a failed Improv attempt stores
+            // its network too, and the boot-time copy would then name the old
+            // one. With the radio off the driver cannot, and the copy has to do.
+            String staSsid = staStoredSsid;
+            wifi_config_t sc = {};
+            if (esp_wifi_get_config(WIFI_IF_STA, &sc) == ESP_OK) {
+                char b[sizeof(sc.sta.ssid) + 1] = {0};
+                memcpy(b, sc.sta.ssid, sizeof(sc.sta.ssid));
+                staSsid = b;
+            }
+            json += "\"sta_ssid\":\"" + jsonEscape(staSsid) + "\",";
         }
 #ifdef W5500_ETH
         json += "\"wifi_off_for_eth\":" + String(wifiOffForEth ? "true" : "false") + ",";
@@ -1812,7 +2179,8 @@ void setup() {
         json += "\"active_clients\":" + String(activeClients) + ",";
         // KNXnet/IP datagrams the gateway had to drop on receive since boot.
         json += "\"knxip_rx_dropped\":" + String(knx.platform().udpRxDropped()) + ",";
-        // KNXnet/IP routing runs only once an individual address other than 15.15.0 is set.
+        // KNXnet/IP routing runs only once an individual address other than 15.15.0 is set,
+        // and never over the protected access point (tunnelling only there).
         json += "\"knx_routing\":" + String(dl && dl->routingActive() ? "true" : "false") + ",";
 
         // Measurement counters since boot: loop() pass gaps, the KNXnet/IP receive
@@ -2058,8 +2426,9 @@ void setup() {
     // Wait for connection OR wait for Improv/Button. With the cable up there is
     // nothing to wait for — Improv keeps being served from loop(). That holds
     // for a cable that got its address only after the boot window as well;
-    // loop() then takes the radio back.
-    while (!wifiOffForEth && WiFi.status() != WL_CONNECTED &&
+    // loop() then takes the radio back. The same goes for the protected access
+    // point: it is up already, and the button is handled in loop().
+    while (!wifiOffForEth && !apOperating && WiFi.status() != WL_CONNECTED &&
 #ifdef W5500_ETH
            !knxUseEthernet() &&
 #endif
@@ -2121,6 +2490,8 @@ void setup() {
 
     if (wifiOffForEth) {
         digitalWrite(KNX_LED, LOW);   // LED ON: the gateway is up, over the wire
+    } else if (apOperating) {
+        digitalWrite(KNX_LED, LOW);   // LED ON: the gateway is up, on its own access point
     } else if (WiFi.status() == WL_CONNECTED) {
         Serial.println("WiFi connected!");
         Serial.print("IP Address: ");
@@ -2173,7 +2544,8 @@ static bool knxNetworkUp() {
 #ifdef W5500_ETH
     return currentActiveIf() != IF_NONE;
 #else
-    return WiFi.status() == WL_CONNECTED && (uint32_t)WiFi.localIP() != 0;
+    return apOperating ||
+           (WiFi.status() == WL_CONNECTED && (uint32_t)WiFi.localIP() != 0);
 #endif
 }
 
@@ -2340,9 +2712,10 @@ void loop() {
                 knxRejoinRouting("wifi");
             } else {
                 // Nothing carries the gateway any more (cable pulled). Get the
-                // radio back; the rejoin follows once it has an address, on the
-                // next transition through this same check.
-                wifiRadioResume("ethernet link lost");
+                // radio back, as station or protected access point; the rejoin
+                // follows once it carries, on the next transition through this
+                // same check.
+                wifiRadioResumeForOperation("ethernet link lost");
             }
         } else if (now == IF_ETH && wifiResumedAt && !isApMode && !pendingReboot &&
                    WiFi.getMode() != WIFI_OFF &&
@@ -2634,6 +3007,13 @@ void loop() {
     } else if (currentButtonState == LOW && buttonState == LOW) {
         if (!isApMode && (millis() - buttonPressStart > 2000)) {
             Serial.println("Button held > 2s - Starting Access Point!");
+            if (apOperating) {
+                // The protected access point gives way to the open setup one
+                // until the next restart: the way back in when the key is lost.
+                // KNXnet/IP stops before the open network goes up.
+                Serial.println("Access point mode: closed until the next restart");
+                apOperating = false;
+            }
             // On a cable-carried gateway the radio is parked, and the mode
             // change below powers it up without the state ever saying so:
             // wifiOffForEth would stay true, /api/status would keep reporting
@@ -2658,15 +3038,16 @@ void loop() {
             if (knx.progMode()) {
                 knx.progMode(false);
             }
-        } else if (isApMode && apModeIsFallback && !apConnectAuthorized &&
+        } else if (isApMode && !apConnectAuthorized &&
                    (millis() - buttonPressStart > 2000)) {
             // Physical-presence override for a device stuck in the fallback AP
-            // (e.g. moved to a new network): a long-press authorizes
-            // /api/wifi/connect so it can be reprovisioned via the captive
-            // portal. An RF-range attacker on the open AP cannot press the
-            // button. Leaves apModeIsFallback set so the auto-exit still fires
-            // if the original network happens to return.
-            Serial.println("Button held > 2s in fallback AP - reprovisioning authorized");
+            // (e.g. moved to a new network), or in the setup AP that stands in
+            // for a protected access point that did not come up: a long-press
+            // authorizes /api/wifi/connect and /api/wifi/mode so it can be
+            // reprovisioned via the captive portal. An RF-range attacker on the
+            // open AP cannot press the button. Leaves apModeIsFallback set so
+            // the auto-exit still fires if the original network happens to return.
+            Serial.println("Button held > 2s in setup AP - reprovisioning authorized");
             apConnectAuthorized = true;
         }
     }
@@ -2734,7 +3115,9 @@ void loop() {
     // can even report WL_CONNECTED while holding 0.0.0.0). We treat "associated
     // AND has an IP" as the real up-state and force re-association + DHCP once the
     // grace window passes — otherwise the gateway goes silent until a power-cycle.
-    if (!wifiOffForEth && millis() - lastWifiCheck > 5000) {
+    // Not on the protected access point: there is no station to watch, and a
+    // reconnect would start one and take the radio off the access point's channel.
+    if (!wifiOffForEth && !apOperating && millis() - lastWifiCheck > 5000) {
         lastWifiCheck = millis();
         bool associated = (WiFi.status() == WL_CONNECTED);
         bool hasIp      = ((uint32_t)WiFi.localIP() != 0);

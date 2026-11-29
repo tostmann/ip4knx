@@ -10,7 +10,8 @@
 class KnxIpDescriptionResponse : public KnxIpFrame
 {
   public:
-    KnxIpDescriptionResponse(IpParameterObject& parameters, DeviceObject& deviceObj);
+    // routing: whether KNXnet/IP routing runs (IpDataLinkLayer::routingActive()).
+    KnxIpDescriptionResponse(IpParameterObject& parameters, DeviceObject& deviceObj, bool routing);
     KnxIpDeviceInformationDIB& deviceInfo();
     KnxIpSupportedServiceDIB& supportedServices();
   private:
