@@ -39,6 +39,7 @@ public:
     
     //unicast
     bool sendBytesUniCast(uint32_t addr, uint16_t port, uint8_t* buffer, uint16_t len) override;
+    bool isHostAddress(uint32_t addr) override;
 
     // KNXnet/IP datagrams dropped since boot because the receive buffer was
     // full or the datagram was longer than the stack reads.

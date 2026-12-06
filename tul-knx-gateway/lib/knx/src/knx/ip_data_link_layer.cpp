@@ -1253,6 +1253,20 @@ void IpDataLinkLayer::loopHandleConnectRequest(uint8_t* buffer, uint16_t length,
     uint32_t srcIP = connRequest.hpaiCtrl().ipAddress()? connRequest.hpaiCtrl().ipAddress() : src_addr;
     uint16_t srcPort = connRequest.hpaiCtrl().ipPortNumber()? connRequest.hpaiCtrl().ipPortNumber() : src_port;
 
+    // The channel answers to srcIP, control and data alike (the data endpoint
+    // only contributes its port). If that is a broadcast or multicast address,
+    // no single client is there: the platform does not send to it, so the
+    // connect response would not go out, and the channel would only hold a
+    // tunnel until the heartbeat timeout. Ignored without an answer: there is
+    // nobody to answer to.
+    if (!_platform.isHostAddress(srcIP))
+    {
+#ifdef KNX_LOG_TUNNELING
+        println("Connect request with a broadcast or multicast control endpoint ignored");
+#endif
+        return;
+    }
+
     // read current elements in PID_ADDITIONAL_INDIVIDUAL_ADDRESSES 
     uint16_t propCount = 0;
     _ipParameters.readPropertyLength(PID_ADDITIONAL_INDIVIDUAL_ADDRESSES, propCount);

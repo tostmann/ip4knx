@@ -74,6 +74,10 @@ class Platform
 
     //unicast socket
     virtual bool sendBytesUniCast(uint32_t addr, uint16_t port, uint8_t* buffer, uint16_t len);
+    // Whether addr (as in an HPAI, first octet in the high byte) names a single
+    // host, not a broadcast or multicast address. A platform that cannot tell
+    // says yes.
+    virtual bool isHostAddress(uint32_t addr) { return true; }
 
     // SPI
     virtual void setupSpi();

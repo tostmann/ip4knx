@@ -338,6 +338,27 @@ static bool isNoHost(const ip4_addr_t* d)
     return false;
 }
 
+struct HostCheck
+{
+    ip4_addr_t addr;
+    bool noHost;
+};
+
+static esp_err_t hostCheckInCore(void* ctx)
+{
+    HostCheck* c = (HostCheck*)ctx;
+    c->noHost = isNoHost(&c->addr);
+    return ESP_OK;
+}
+
+bool Esp32Platform::isHostAddress(uint32_t addr)
+{
+    HostCheck c = {};
+    ip4_addr_set_u32(&c.addr, htonl(addr));
+    esp_netif_tcpip_exec(hostCheckInCore, &c);
+    return !c.noHost;
+}
+
 // The KNXnet/IP System Setup Multicast Address (03_08_02 8.5.2.1).
 #define KNXIP_SYSTEM_SETUP_MULTICAST PP_HTONL(LWIP_MAKEU32(224, 0, 23, 12))
 
