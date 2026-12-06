@@ -2191,7 +2191,8 @@ void setup() {
         json += "\"knxip\":{\"rx_backlog_peak\":" + String(knx.platform().udpRxBacklogPeak()) +
                 ",\"rx_softap_dropped\":" + String(knx.platform().udpRxFromSoftAp()) +
                 ",\"tx_softap_dropped\":" + String(knx.platform().udpTxToSoftAp()) +
-                ",\"tx_failed\":" + String(knx.platform().udpTxFailed());
+                ",\"tx_failed\":" + String(knx.platform().udpTxFailed()) +
+                ",\"tx_no_host_dropped\":" + String(knx.platform().udpTxToNoHost());
         if (dl) {
             const KnxIpStats& st = dl->stats();
             json += ",\"routing\":{\"tx\":" + String(st.routingTx) +

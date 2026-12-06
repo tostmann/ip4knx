@@ -55,6 +55,10 @@ public:
     uint32_t udpTxToSoftAp() const { return _udpTxToSoftAp; }
     // Datagrams the IP stack refused to send since boot.
     uint32_t udpTxFailed() const { return _udpTxFailed; }
+    // Answers held back since boot because the endpoint the request named is
+    // no single host: a broadcast or multicast address (see isNoHost()). A
+    // search response to the System Setup Multicast Address still goes out.
+    uint32_t udpTxToNoHost() const { return _udpTxToNoHost; }
     void multicastTtl(uint8_t ttl) override { _multicastTtl = ttl; }
     // No KNXnet/IP routing while the protected access point carries KNXnet/IP:
     // tunnelling only there (see esp32_platform.cpp).
@@ -73,7 +77,7 @@ private:
     static esp_err_t udpOpen(void* ctx);
     static esp_err_t udpClose(void* ctx);
     static void udpReceive(void* arg, struct udp_pcb* pcb, struct pbuf* p, const ip_addr_t* addr, uint16_t port);
-    bool udpSend(const IPAddress& ip, uint16_t port, const uint8_t* buffer, uint16_t len);
+    bool udpSend(const IPAddress& ip, uint16_t port, const uint8_t* buffer, uint16_t len, bool unicast);
 
     struct udp_pcb* _udpPcb = nullptr;
     ip4_addr_t _udpGroup = {};
@@ -86,6 +90,7 @@ private:
     volatile uint32_t _udpRxBacklogPeak = 0;
     volatile uint32_t _udpRxFromSoftAp = 0;   // udpReceive()
     uint32_t _udpTxToSoftAp = 0;              // udpSend()
+    uint32_t _udpTxToNoHost = 0;              // udpSend()
     uint32_t _udpTxFailed = 0;
     uint8_t _multicastTtl = 16;
     uint32_t _udpRxDroppedReported = 0;

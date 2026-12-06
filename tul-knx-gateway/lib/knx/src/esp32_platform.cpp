@@ -7,6 +7,7 @@
 #include "knx/bits.h"
 #include "lwip/igmp.h"
 #include "lwip/ip.h"
+#include "lwip/netif.h"
 #include "lwip/pbuf.h"
 #include "lwip/udp.h"
 #include "esp_netif.h"
@@ -38,6 +39,9 @@ struct UdpSend
     uint16_t port;
     err_t err;
     bool toSoftAp;   // not sent: the route led out over the SoftAP
+    bool unicast;    // an answer to an endpoint a request named (HPAI)
+    bool search;     // a SEARCH_RESPONSE(_EXTENDED), see udpSendInCore()
+    bool toNoHost;   // not sent: that endpoint names no single host
 };
 
 // #ifndef KNX_SERIAL
@@ -316,9 +320,40 @@ void Esp32Platform::udpReceive(void* arg, struct udp_pcb* pcb, struct pbuf* p, c
     pbuf_free(p);
 }
 
+// True if d names no single host: a multicast group, 0.0.0.0, the limited
+// broadcast or the broadcast address of a network this device is on. A
+// KNXnet/IP request names the endpoint its answer goes to (HPAI), and with
+// 255.255.255.255 there lwIP sent the answer to every host on the network.
+// Walks the interface list, so it runs in the tcpip thread like the callers.
+static bool isNoHost(const ip4_addr_t* d)
+{
+    if (ip4_addr_ismulticast(d) || ip4_addr_isany(d) || ip4_addr_get_u32(d) == IPADDR_BROADCAST)
+        return true;
+    struct netif* n;
+    NETIF_FOREACH(n)
+    {
+        if (netif_is_up(n) && ip4_addr_isbroadcast(d, n))
+            return true;
+    }
+    return false;
+}
+
+// The KNXnet/IP System Setup Multicast Address (03_08_02 8.5.2.1).
+#define KNXIP_SYSTEM_SETUP_MULTICAST PP_HTONL(LWIP_MAKEU32(224, 0, 23, 12))
+
 static esp_err_t udpSendInCore(void* ctx)
 {
     UdpSend* s = (UdpSend*)ctx;
+    // One answer may go to a group: a client looking for servers on other
+    // subnetworks typically names the System Setup Multicast Address as the
+    // endpoint of its search (03_08_02 4.2). The SoftAP rule below still keeps
+    // that multicast off the access point.
+    if (s->unicast && isNoHost(ip_2_ip4(&s->dst)) &&
+        !(s->search && ip4_addr_get_u32(ip_2_ip4(&s->dst)) == KNXIP_SYSTEM_SETUP_MULTICAST))
+    {
+        s->toNoHost = true;
+        return ESP_OK;
+    }
     // With neither station nor cable up, the SoftAP is the default interface,
     // and a routing indication to the multicast group would leave through it:
     // bus traffic on the open setup network. Nothing goes out over the open
@@ -336,7 +371,7 @@ static esp_err_t udpSendInCore(void* ctx)
     return ESP_OK;
 }
 
-bool Esp32Platform::udpSend(const IPAddress& ip, uint16_t port, const uint8_t* buffer, uint16_t len)
+bool Esp32Platform::udpSend(const IPAddress& ip, uint16_t port, const uint8_t* buffer, uint16_t len, bool unicast)
 {
     if (_udpPcb == nullptr)
         return false;
@@ -352,8 +387,16 @@ bool Esp32Platform::udpSend(const IPAddress& ip, uint16_t port, const uint8_t* b
     IP_ADDR4(&s.dst, ip[0], ip[1], ip[2], ip[3]);
     s.port = port;
     s.err = ERR_OK;
+    s.unicast = unicast;
+    // Service type in octets 2 and 3: SEARCH_RESPONSE or SEARCH_RESPONSE_EXTENDED.
+    s.search = unicast && len >= 4 && buffer[2] == 0x02 && (buffer[3] == 0x02 || buffer[3] == 0x0C);
     esp_netif_tcpip_exec(udpSendInCore, &s);
     pbuf_free(p);
+    if (s.toNoHost)
+    {
+        _udpTxToNoHost++;
+        return true;   // held back on purpose, not a failure
+    }
     if (s.toSoftAp)
     {
         _udpTxToSoftAp++;
@@ -408,7 +451,7 @@ bool Esp32Platform::sendBytesMultiCast(uint8_t * buffer, uint16_t len)
 {
     //printHex("<- ",buffer, len);
     // The real result: a refused send was reported as sent.
-    if (udpSend(_multicastIP, _multicastPort, buffer, len))
+    if (udpSend(_multicastIP, _multicastPort, buffer, len, false))
         return true;
     _udpTxFailed++;
     return false;
@@ -471,7 +514,7 @@ bool Esp32Platform::sendBytesUniCast(uint32_t addr, uint16_t port, uint8_t* buff
     if(!port)
         port = _remotePort;
 
-    if (udpSend(ucastaddr, port, buffer, len))
+    if (udpSend(ucastaddr, port, buffer, len, true))
         return true;
     _udpTxFailed++;
     return false;
