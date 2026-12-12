@@ -15,6 +15,7 @@
 
 #include <ESPAsyncWebServer.h>
 #include <ESPmDNS.h>
+#include <mdns.h>          // mdns_netif_action()
 #include <Update.h>
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
@@ -381,6 +382,8 @@ static void wifiRadioPark(const char* why) {
     if (wifiOffForEth) return;
     Serial.printf("WiFi: radio off (%s)\n", why);
     apOperating = false;   // the protected access point goes down with the radio
+    esp_netif_t* const netifs[] = {esp_netif_get_handle_from_ifkey("WIFI_STA_DEF"),
+                                   esp_netif_get_handle_from_ifkey("WIFI_AP_DEF")};
     if (WiFi.getMode() & WIFI_MODE_AP) {
         // The protected access point. disconnect() below would not stop it: it
         // fails at esp_wifi_disconnect() without a station and never gets to
@@ -388,6 +391,17 @@ static void wifiRadioPark(const char* why) {
         WiFi.mode(WIFI_OFF);
     } else {
         WiFi.disconnect(true /*wifioff*/, false /*keep stored credentials*/);
+    }
+    // That destroyed both WiFi interfaces. mDNS keeps a pointer to every
+    // interface it has seen and drops it only when the station disconnects or
+    // the access point stops. A radio that was on for a scan sends neither, and
+    // mDNS would use the freed memory at the next radio start (load access
+    // fault in its task). Tell it now that they are gone, so that it cannot
+    // look them up again.
+    for (esp_netif_t* gone : netifs) {
+        if (gone) {
+            mdns_netif_action(gone, (mdns_event_actions_t)(MDNS_EVENT_DISABLE_IP4 | MDNS_EVENT_DISABLE_IP6));
+        }
     }
     wifiOffForEth = true;
     wifiResumedAt = 0;
