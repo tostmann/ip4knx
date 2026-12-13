@@ -2463,8 +2463,10 @@ void setup() {
     // nothing to wait for — Improv keeps being served from loop(). That holds
     // for a cable that got its address only after the boot window as well;
     // loop() then takes the radio back. The same goes for the protected access
-    // point: it is up already, and the button is handled in loop().
-    while (!wifiOffForEth && !apOperating && WiFi.status() != WL_CONNECTED &&
+    // point: it is up already, and the button is handled in loop(). And a
+    // restart the web UI asked for (settings saved from the setup access point)
+    // is loop()'s to do: it must not wait for the end of this window.
+    while (!wifiOffForEth && !apOperating && !pendingReboot && WiFi.status() != WL_CONNECTED &&
 #ifdef W5500_ETH
            !knxUseEthernet() &&
 #endif
