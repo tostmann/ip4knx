@@ -606,6 +606,36 @@ bool apModeIsOnboarding = false;
 bool apConnectAuthorized = false;
 bool pendingReboot = false;
 uint32_t rebootTime = 0;
+
+// A new or erased station network, handed from the web handlers to loop(). To
+// store it the station has to leave the network it is on, and a request that
+// came in over that network then lost its TCP connection inside the handler:
+// the answer never arrived, and AsyncTCP went on with a connection lwIP had
+// freed (assert or access fault). So the handlers only answer, and loop()
+// stores or erases the network right before the restart that applies it.
+enum StaChange : uint8_t { STA_KEEP = 0, STA_STORE, STA_ERASE };
+static volatile uint8_t staChange = STA_KEEP;
+static char staChangeSsid[33];   // both written before staChange is set
+static char staChangePsk[65];
+
+static void applyStaChange() {
+    const uint8_t change = staChange;
+    if (change == STA_KEEP) return;
+    staChange = STA_KEEP;
+    // It takes a running station, which neither the protected access point nor
+    // a radio parked for the cable has, and one that is not connecting, or the
+    // driver refuses the new settings. Nothing connects here any more.
+    bool ok = WiFi.STA.begin();
+    if (ok) {
+        quietStation();
+        WiFi.persistent(true);
+        ok = change == STA_STORE
+                 ? WiFi.STA.connect(staChangeSsid, staChangePsk, 0, nullptr, false /* store only */)
+                 : WiFi.disconnect(false /* radio stays on */, true /* erase */, 1000);
+    }
+    Serial.printf("WiFi: stored network %s%s\n", change == STA_STORE ? "replaced" : "erased",
+                  ok ? "" : ": FAILED");
+}
 uint32_t buttonPressStart = 0;
 bool buttonState = HIGH;
 
@@ -1757,8 +1787,6 @@ void setup() {
     });
 
     server.on("/api/wifi/connect", HTTP_POST, [](AsyncWebServerRequest *request){
-        // No auto-connect: this handler sets the new credentials itself.
-        wifiRadioResume("web UI is (re)configuring WiFi", false);
         // Onboarding route, but only exempt from the AP-mode lock when connect is
         // authorized (onboarding / button AP). In the involuntary fallback AP the
         // lock stays on so an RF-range attacker can't relocate the device; a
@@ -1768,26 +1796,26 @@ void setup() {
         if(request->hasParam("ssid", true)) {
             String ssid = request->getParam("ssid", true)->value();
             String pass = request->hasParam("password", true) ? request->getParam("password", true)->value() : "";
-            
+
             Serial.printf("Received WiFi config via Web Portal. SSID: %s\n", ssid.c_str());
-            
-            // In the fallback AP the station may be in the middle of a try at
-            // the stored network, and esp_wifi_set_config would then refuse
-            // the new credentials. The client is on the AP, so ending that try
-            // costs nothing here; over the station it would cut this request.
+
+            if (ssid.length() == 0 || ssid.length() >= sizeof(staChangeSsid) || pass.length() >= sizeof(staChangePsk)) {
+                request->send(400, "application/json", "{\"error\":\"network name: 1 to 32 bytes, password: up to 64\"}");
+                return;
+            }
             // Joining a network is the operating mode "station". The access
             // point's name and key stay stored for a later switch back.
             if (!wifiModeSave(WIFI_OP_STATION, nullptr, nullptr)) {
                 request->send(500, "application/json", "{\"error\":\"could not store the operating mode\"}");
                 return;
             }
-            if (isApMode) quietStation();
-            WiFi.persistent(true);
-            WiFi.setSleep(WIFI_PS_NONE);   // C6: PS_NONE before every begin() (see setup)
-            WiFi.begin(ssid.c_str(), pass.c_str());
+            // Stored by loop() right before the restart, see applyStaChange().
+            strlcpy(staChangeSsid, ssid.c_str(), sizeof(staChangeSsid));
+            strlcpy(staChangePsk, pass.c_str(), sizeof(staChangePsk));
+            staChange = STA_STORE;
 
             request->send(200, "application/json", "{\"status\":\"ok\"}");
-            
+
             pendingReboot = true;
             rebootTime = millis();
         } else {
@@ -1800,23 +1828,13 @@ void setup() {
         // neighbor could otherwise wipe the stored credentials.
         if (!mutationAllowed(request)) return;
         Serial.println("Received request to clear WiFi credentials and start AP mode.");
-        // Erasing goes through the station, and without a running one —
-        // the protected access point, or a radio parked for the cable —
-        // disconnect() fails before it erases anything. Start it first and
-        // wait until it runs (STA.begin() without connecting); the restart
-        // below sets the radio up afresh anyway.
-        // 1 s rather than the default 100 ms for disconnect(): the erase
-        // comes only after the station has let go of its network.
-        if (!WiFi.STA.begin() || !WiFi.disconnect(false, true, 1000)) {   // erase credentials
-            request->send(500, "application/json", "{\"error\":\"could not erase the Wi-Fi credentials\"}");
-            return;
-        }
         // The access point's name and key go as well, or the restart would
         // bring the protected access point back instead of the setup one.
         if (!wifiModeErase()) {
             request->send(500, "application/json", "{\"error\":\"could not erase the access point settings\"}");
             return;
         }
+        staChange = STA_ERASE;   // by loop() right before the restart, see applyStaChange()
         request->send(200, "application/json", "{\"status\":\"ok\"}");
         pendingReboot = true;
         rebootTime = millis();
@@ -2997,6 +3015,7 @@ void loop() {
     }
 
     if (pendingReboot && (millis() - rebootTime > 2000)) {
+        applyStaChange();
         if (knxConfigResetPending) {
             // The KNX stack keeps its configuration in the EEPROM emulation. An
             // erased image reads back as "all invalid", so the next boot starts
