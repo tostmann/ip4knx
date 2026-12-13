@@ -4,11 +4,11 @@
 
 #define FW_VERSION_MAJOR  1
 #define FW_VERSION_MINOR  4
-#define FW_VERSION_BUILD  210
-#define FW_VERSION_STRING "1.4.210"
-#define FW_BUILD_DATE     "2026-11-19 12:54:27"
+#define FW_VERSION_BUILD  211
+#define FW_VERSION_STRING "1.4.211"
+#define FW_BUILD_DATE     "2026-12-13 02:56:21"
 
 // Backwards-compatibility aliases for existing consumers in main.cpp.
 #define FIRMWARE_VERSION  FW_VERSION_STRING
 #define BUILD_NUMBER      FW_VERSION_BUILD
-#define BUILD_GIT         "ffc7b14"
+#define BUILD_GIT         "bac976e"
