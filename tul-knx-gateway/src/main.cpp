@@ -1730,8 +1730,11 @@ void setup() {
     // progress, else a JSON array of {ssid,rssi}. SSID is JSON-escaped (M1).
     server.on("/api/wifi/scan", HTTP_GET, [](AsyncWebServerRequest *request){
         // Reachable over the cable with the radio parked: switch it back on so
-        // the user can still pick a network from the web UI.
-        wifiRadioResume("web UI requested a scan");
+        // the user can still pick a network from the web UI. In access point
+        // mode for the scan only: the stick joins no network then, and a
+        // connected station would carry the gateway once the cable is pulled,
+        // instead of the access point.
+        wifiRadioResume("web UI requested a scan", !apOpConfigured);
         int n = WiFi.scanComplete();
         if (n == WIFI_SCAN_RUNNING) {
             request->send(200, "application/json", "{\"scanning\":true}");
@@ -3132,7 +3135,15 @@ void loop() {
     // grace window passes — otherwise the gateway goes silent until a power-cycle.
     // Not on the protected access point: there is no station to watch, and a
     // reconnect would start one and take the radio off the access point's channel.
-    if (!wifiOffForEth && !apOperating && millis() - lastWifiCheck > 5000) {
+    // Nor in that operating mode while the cable carries the gateway: the
+    // station is then awake for a scan (/api/wifi/scan) and joins no network.
+#ifdef W5500_ETH
+    const bool stationForScanOnly = apOpConfigured && knxUseEthernet();
+#else
+    const bool stationForScanOnly = false;
+#endif
+    if (!wifiOffForEth && !apOperating && !stationForScanOnly &&
+        millis() - lastWifiCheck > 5000) {
         lastWifiCheck = millis();
         bool associated = (WiFi.status() == WL_CONNECTED);
         bool hasIp      = ((uint32_t)WiFi.localIP() != 0);
