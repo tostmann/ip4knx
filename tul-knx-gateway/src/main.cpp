@@ -624,11 +624,12 @@ static void applyStaChange() {
     staChange = STA_KEEP;
     // It takes a running station, which neither the protected access point nor
     // a radio parked for the cable has, and one that is not connecting, or the
-    // driver refuses the new settings. Nothing connects here any more.
-    bool ok = WiFi.STA.begin();
-    if (ok) {
+    // driver refuses the new settings. Nothing connects here any more. The
+    // request has been answered, so a failure gets a second try.
+    bool ok = false;
+    for (int attempt = 0; attempt < 2 && !ok; attempt++) {
+        if (!WiFi.STA.begin()) continue;
         quietStation();
-        WiFi.persistent(true);
         ok = change == STA_STORE
                  ? WiFi.STA.connect(staChangeSsid, staChangePsk, 0, nullptr, false /* store only */)
                  : WiFi.disconnect(false /* radio stays on */, true /* erase */, 1000);
