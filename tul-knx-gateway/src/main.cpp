@@ -964,31 +964,30 @@ static bool hostAllowed(AsyncWebServerRequest *request) {
     return false;
 }
 
-// Gate for state-changing endpoints. Sends the 403 itself; the caller just
-// returns. The provisioning AP is OPEN (no PSK) — anyone in RF range can join.
+// Gate for state-changing endpoints: why the request is refused, or nullptr.
+// The provisioning AP is OPEN (no PSK) — anyone in RF range can join.
 // While it is active the web surface is onboarding-only: scan/connect/status
 // work, everything else is locked. allowInApMode=true exempts the onboarding
 // route itself (origin check still applies). The protected access point of the
 // operating mode "access point" is not that AP (isApMode stays false): joining
 // it takes the user's key, so it counts like the network a station joins.
-static bool mutationAllowed(AsyncWebServerRequest *request, bool allowInApMode = false) {
-    if (!originAllowed(request)) {
-        request->send(403, "application/json", "{\"error\":\"cross-origin request rejected\"}");
-        return false;
-    }
+static const char *mutationRefusal(AsyncWebServerRequest *request, bool allowInApMode = false) {
+    if (!originAllowed(request)) return "cross-origin request rejected";
     // Pin Host for normal operation. Skip it for the AP-mode onboarding route:
     // the captive portal is reached via hijacked hostnames (dnsServer resolves
     // * -> softAP IP) so its Host is not the device IP, and the AP threat model
     // is RF proximity, not remote DNS rebinding.
-    if (!(isApMode && allowInApMode) && !hostAllowed(request)) {
-        request->send(403, "application/json", "{\"error\":\"host not recognized\"}");
-        return false;
-    }
-    if (isApMode && !allowInApMode) {
-        request->send(403, "application/json", "{\"error\":\"disabled in AP provisioning mode\"}");
-        return false;
-    }
-    return true;
+    if (!(isApMode && allowInApMode) && !hostAllowed(request)) return "host not recognized";
+    if (isApMode && !allowInApMode) return "disabled in AP provisioning mode";
+    return nullptr;
+}
+
+// Sends the 403 itself; the caller just returns.
+static bool mutationAllowed(AsyncWebServerRequest *request, bool allowInApMode = false) {
+    const char *why = mutationRefusal(request, allowInApMode);
+    if (!why) return true;
+    request->send(403, "application/json", String("{\"error\":\"") + why + "\"}");
+    return false;
 }
 
 static bool doUpdateCheck() {
@@ -1175,8 +1174,8 @@ static void updateInstallTask(void* arg) {
         vTaskDelete(NULL);
         return;
     }
-    https.end();
     updateOnProbation = false;
+    https.end();
     updateInfo.state = UPD_DONE;
     Serial.printf("Online-OTA: %u bytes written, MD5 ok — rebooting\n", (unsigned)written);
     delay(2000);  // let the client poll /status once more
@@ -1927,7 +1926,6 @@ void setup() {
             request->send(resp);
             if (ok) {
                 Serial.println("OTA: success, scheduling reboot");
-                updateOnProbation = false;
                 pendingReboot = true;
                 rebootTime = millis();
             }
@@ -1938,8 +1936,8 @@ void setup() {
                 // a gated request must never reach Update.begin(), otherwise
                 // the image is already in flash when the 403 goes out. The
                 // chunks below drain harmlessly (isRunning() stays false).
-                if (!originAllowed(request) || isApMode) {
-                    Serial.println("OTA: rejected (cross-origin or AP provisioning mode)");
+                if (const char *why = mutationRefusal(request)) {
+                    Serial.printf("OTA: rejected (%s)\n", why);
                     return;
                 }
 #ifdef TULX32_RECOVERY
@@ -1989,6 +1987,7 @@ void setup() {
                 if (!Update.end(true)) {
                     Update.printError(Serial);
                 } else {
+                    updateOnProbation = false;
                     Serial.printf("OTA: %u bytes written, awaiting reboot\n", (unsigned)(index + len));
                 }
             }
