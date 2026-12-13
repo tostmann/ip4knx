@@ -606,6 +606,11 @@ bool apModeIsOnboarding = false;
 bool apConnectAuthorized = false;
 bool pendingReboot = false;
 uint32_t rebootTime = 0;
+// A fresh update is on probation until the rollback gate in loop() confirms it.
+// A restart before that takes the bootloader back to the previous version, so a
+// restart the web UI asks for waits until then. Installing another image ends
+// the probation: the confirmation would go to that one, which has its own ahead.
+static volatile bool updateOnProbation = false;
 
 // A new or erased station network, handed from the web handlers to loop(). To
 // store it the station has to leave the network it is on, and a request that
@@ -1171,6 +1176,7 @@ static void updateInstallTask(void* arg) {
         return;
     }
     https.end();
+    updateOnProbation = false;
     updateInfo.state = UPD_DONE;
     Serial.printf("Online-OTA: %u bytes written, MD5 ok — rebooting\n", (unsigned)written);
     delay(2000);  // let the client poll /status once more
@@ -1334,6 +1340,10 @@ void setup() {
     // provisioned there is the user choosing the station, and the handler has
     // to know what it is overriding. NVS is up already (initArduino()).
     wifiModeLoad();
+
+    esp_ota_img_states_t imgState;
+    updateOnProbation = esp_ota_get_state_partition(esp_ota_get_running_partition(), &imgState) == ESP_OK &&
+                        imgState == ESP_OTA_IMG_PENDING_VERIFY;
 
 #ifndef DISABLE_IMPROV
     // Setup Improv IMMEDIATELY - ESP Web Tools has only ~2s to detect it
@@ -1917,6 +1927,7 @@ void setup() {
             request->send(resp);
             if (ok) {
                 Serial.println("OTA: success, scheduling reboot");
+                updateOnProbation = false;
                 pendingReboot = true;
                 rebootTime = millis();
             }
@@ -2030,6 +2041,7 @@ void setup() {
         }
         Serial.println("Recovery: boot partition set, restarting");
         request->send(200, "application/json", "{\"status\":\"ok\"}");
+        updateOnProbation = false;   // otadata is erased: nothing to fall back from
         pendingReboot = true;
         rebootTime = millis();
     });
@@ -2640,7 +2652,6 @@ static void leaveApForEthernet() {
 
 uint32_t lastWifiCheck = 0;
 bool wasConnected = true;
-bool otaValidationPending = true;
 
 // Rollback gate, part 1. The Arduino core's initArduino() runs before setup()
 // and, unless this weak hook says otherwise, marks a PENDING_VERIFY image
@@ -2692,19 +2703,14 @@ void loop() {
     // CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y, so a freshly updated partition
     // boots as PENDING_VERIFY and stays there (verifyRollbackLater() above
     // keeps the core from confirming it early). Any reset before this point —
-    // crash, watchdog, power loss, a user-triggered restart — makes the
-    // bootloader revert to the previous slot. 30 s of loop() is the gate.
-    if (otaValidationPending && millis() > 30000) {
-        const esp_partition_t* running = esp_ota_get_running_partition();
-        esp_ota_img_states_t state;
-        if (running && esp_ota_get_state_partition(running, &state) == ESP_OK) {
-            if (state == ESP_OTA_IMG_PENDING_VERIFY) {
-                esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
-                Serial.printf("OTA: %s app valid (was PENDING_VERIFY)\n",
-                              err == ESP_OK ? "marked" : "FAILED to mark");
-            }
-        }
-        otaValidationPending = false;
+    // crash, watchdog, power loss, a restart over KNX — makes the bootloader
+    // revert to the previous slot. 30 s of loop() is the gate; a restart the
+    // web UI asks for waits for it (updateOnProbation).
+    if (updateOnProbation && millis() > 30000) {
+        esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
+        Serial.printf("OTA: %s app valid (was PENDING_VERIFY)\n",
+                      err == ESP_OK ? "marked" : "FAILED to mark");
+        updateOnProbation = false;
     }
 
     // BCU watchdog: if the secondary DLL has been disconnected for >10s,
@@ -3017,7 +3023,7 @@ void loop() {
         }
     }
 
-    if (pendingReboot && (millis() - rebootTime > 2000)) {
+    if (pendingReboot && !updateOnProbation && (millis() - rebootTime > 2000)) {
         applyStaChange();
         if (knxConfigResetPending) {
             // The KNX stack keeps its configuration in the EEPROM emulation. An
