@@ -83,7 +83,9 @@ define KNXGW KNXIO M 224.0.23.12:3671 <FREE-IA>
 * Multicast delivery to a Wi-Fi client can be less reliable than a unicast
   tunnel.
 
-**Mode H is the recommended default.**
+**Mode H is the recommended default.** If FHEM sends several commands right after
+one another, read
+[Known issue: commands in quick succession](#known-issue-commands-in-quick-succession-mode-h).
 
 > Timing note (from the FHEM KNXIO wiki, applies to Mode H): the tunneling
 > protocol is timing-sensitive — FHEM delays larger than ~1 second can drop the
@@ -164,6 +166,32 @@ Tunnel addresses must be unique on the bus:
 Only **H** and **M** talk to a gateway directly; **T** and **S** are knxd
 back-ends.
 
+## Known issue: commands in quick succession (Mode H)
+
+When FHEM sends several telegrams right after one another, single ones may never
+reach the bus. FHEM logs no error.
+
+The cause is in `KNXIO` (`00_KNXIO.pm` Rev. 30897): it sends the next telegram
+after 70 ms even if the acknowledgement of the previous one has not arrived yet,
+and then both carry the same sequence number. KNXnet/IP requires a gateway to
+acknowledge the second one and discard it, so ip4knx cannot make up for this.
+Measured over Wi-Fi with one telegram every 80 ms, 29 of 1000 were lost.
+
+* **What to do:** leave a pause between commands that follow each other directly,
+  for example `set myLight1 on; sleep 0.5; set myLight2 on`. Inside a `define`
+  (`notify`, `at`, …), write `;;` instead of `;`. For a `structure` or a
+  `LightScene`, use its attribute: `attr <name> async_delay 0.5`. Measured with
+  pairs of commands over Wi-Fi, 7 of 500 telegrams were lost without the pause
+  and none of 500 with it. A loss stays possible if an acknowledgement takes
+  longer than the pause.
+* **Does it happen to you?** Open `http://<IP-OF-IP4KNX>/api/status` and look for
+  `rx_repeats` under `knxip`, `tunnel`. It counts the telegrams discarded because
+  of a repeated sequence number (firmware 1.4.203, release v1.4.38, and later). A
+  regular repetition after a lost acknowledgement counts as well.
+* **Fix:** a patch for `KNXIO` is under discussion in the
+  [FHEM forum](https://forum.fhem.de/index.php?topic=127792.msg1373196#msg1373196)
+  (in German).
+
 ## Troubleshooting
 
 * **`KNXIO` STATE not `connected`:** verify the ip4knx IP and that UDP port 3671
@@ -173,6 +201,8 @@ back-ends.
   [Tunnel addresses](#tunnel-addresses).
 * **Mode M sees no telegrams:** the stick still has `15.15.0`, so routing is
   off. Use Mode H, or assign an individual address with ETS.
+* **Single commands have no effect when FHEM sends several at once (Mode H):** see
+  [Known issue](#known-issue-commands-in-quick-succession-mode-h).
 * **Connection drops after some time:** isolate the side at fault first —
   power-cycle **only** the ip4knx stick and leave FHEM running. If it recovers on
   its own, the fault is on the gateway/Wi-Fi side (check Wi-Fi signal and your
