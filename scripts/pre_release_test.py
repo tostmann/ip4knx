@@ -4,7 +4,7 @@ ip4knx pre-release test suite — exercises the firmware end-to-end across
 two devices and prints a pass/fail report. Designed to run before tagging
 a release: if any check FAILs, do not tag.
 
-Coverage (per device, 13 checks):
+Coverage (per device, 14 checks):
   1.  pre_flight              /api/status reachable, JSON schema complete
   2.  ncn_self_test           power rails / baud / mode (bus-connected only)
   3.  web_api_surface         /api/* endpoints respond with expected shape
@@ -14,13 +14,15 @@ Coverage (per device, 13 checks):
   7.  tunnel_pool_written     pool written through device management;
                               the original is restored and read back
   8.  disconnect_burst        all tunnels closed back to back, none left open
-  9.  source_validation       KNXnet/IP §4.4 source rewrite (v1.4.0)
-  10. cemi_response_routing   M_PropRead via tunnel A — B must NOT see it
+  9.  unknown_channel         requests for a channel that does not exist are
+                              answered with that channel's number
+  10. source_validation       KNXnet/IP §4.4 source rewrite (v1.4.0)
+  11. cemi_response_routing   M_PropRead via tunnel A — B must NOT see it
                               (cherry-pick 1bd8201)
-  11. apdu_length_router      PID_MAX_APDU_LENGTH_ROUTER == 254
+  12. apdu_length_router      PID_MAX_APDU_LENGTH_ROUTER == 254
                               (cherry-pick b50301e)
-  12. routing_indication      IP->TP routing gate (knx_routing: routed / ignored)
-  13. heap_stability          heap delta after full sweep ≤ 20 KB drop
+  13. routing_indication      IP->TP routing gate (knx_routing: routed / ignored)
+  14. heap_stability          heap delta after full sweep ≤ 20 KB drop
 
 Plus a cross-device consistency check (firmware version match).
 
@@ -51,9 +53,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_tunnel_source import (  # noqa: E402
     TunClient, build_cemi_group_write, build_tunneling_request,
     build_header, build_hpai, build_disconnect_request, build_tunneling_ack,
+    build_connectionstate_req,
     parse_header, parse_cemi_src_dst,
     group_to_int, int_to_group, int_to_ia, ia_to_int,
     CONNECT_REQUEST, CONNECT_RESPONSE, TUNNELING_REQUEST, TUNNELING_ACK,
+    CONNECTIONSTATE_RESP,
     DEVCFG_REQUEST, DEVCFG_ACK,
     DISCONNECT_REQUEST, DISCONNECT_RESPONSE, CEMI_LDATA_IND, CEMI_LDATA_REQ,
     HPAI_PROTO_UDP, CRI_TUNNEL_LINKLAYER, CRI_DEVMGMT,
@@ -427,6 +431,77 @@ def t_disconnect_burst(dev: Device):
                     f"all answered, no tunnel left open{note}")
 
 
+E_NO_ERROR = 0x00
+E_CONNECTION_ID = 0x21
+E_KNX_CONNECTION = 0x27
+
+
+def ask_channel(host: str, build, answer: int, channel: int, tries: int = 3) -> Optional[tuple[int, int]]:
+    """(channel, status) of the answer to a connection state or disconnect
+    request for a channel, or None. Repeated, because one lost datagram is not
+    what is tested here."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.connect((host, 3671))
+        s.settimeout(1.0)
+        ip, port = s.getsockname()
+        for _ in range(tries):
+            s.send(build(channel, ip, port))
+            try:
+                data = s.recv(64)
+            except socket.timeout:
+                continue
+            hdr = parse_header(data)
+            if hdr and hdr[0] == answer and len(data) >= 8:
+                return data[6], data[7]
+    return None
+
+
+@timed
+def t_unknown_channel(dev: Device):
+    # A connection state or disconnect request for a channel that does not exist
+    # gets E_CONNECTION_ID, and the answer names the channel asked for (KNXnet/IP
+    # Core 7.8.4, conformance tests 3.5.2 and 3.6.2). Up to FW 1.4.211 it named
+    # channel 0: a client that goes by the channel takes that for no answer.
+    # Asked twice: next to an open tunnel, which must not notice, and for that
+    # tunnel's own channel once it is closed, as a client does that comes back
+    # after the gateway has given up on it.
+    def both(channel):
+        return (ask_channel(dev.host, build_connectionstate_req, CONNECTIONSTATE_RESP, channel),
+                ask_channel(dev.host, build_disconnect_request, DISCONNECT_RESPONSE, channel))
+
+    def wrong(what, channel, answers):
+        for name, got in zip(("connection state", "disconnect"), answers):
+            if got != (channel, E_CONNECTION_ID):
+                said = "no answer" if got is None else f"channel {got[0]}, status 0x{got[1]:02x}"
+                return f"{name} request for {what} channel {channel}: {said}"
+        return None
+
+    c = TunClient(dev.host, "U", verbose=False)
+    try:
+        c.connect()
+        # Never a channel somebody else has open: the request would close it.
+        _, body = http_get(dev.host, "/api/status")
+        slots = body.get("knxip", {}).get("tunnel", {}).get("slots", [])
+        used = {s.get("channel") for s in slots} | {0, c.channel}
+        free = next(n % 256 for n in range(c.channel + 1, c.channel + 256) if n % 256 not in used)
+        fail = wrong("unknown", free, both(free))
+        if fail:
+            return "FAIL", fail
+        own = ask_channel(dev.host, build_connectionstate_req, CONNECTIONSTATE_RESP, c.channel)
+        if own not in ((c.channel, E_NO_ERROR), (c.channel, E_KNX_CONNECTION)):
+            return "FAIL", f"open channel {c.channel} afterwards: {own}"
+        if c.disconnect() is None:
+            return "FAIL", f"channel {c.channel} did not close"
+        fail = wrong("closed", c.channel, both(c.channel))
+        if fail:
+            return "FAIL", fail
+        return "PASS", f"unknown channel {free} and closed channel {c.channel} named in all four answers"
+    finally:
+        if c.disc_status is None:
+            c.disconnect()
+        time.sleep(0.3)
+
+
 @timed
 def t_source_validation(dev: Device):
     a = TunClient(dev.host, "A", verbose=False)
@@ -745,6 +820,7 @@ ALL_TESTS = [
     ("tunnel_pool_full",      t_tunnel_pool_full),
     ("tunnel_pool_written",   t_tunnel_pool_written),
     ("disconnect_burst",      t_disconnect_burst),
+    ("unknown_channel",       t_unknown_channel),
     ("source_validation",     t_source_validation),
     ("cemi_devmgmt_roundtrip", t_cemi_devmgmt_roundtrip),
     ("apdu_length_router",    t_apdu_length_router),
