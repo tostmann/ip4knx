@@ -1615,7 +1615,9 @@ void IpDataLinkLayer::loopHandleConnectionStateRequest(uint8_t* buffer, uint16_t
         print("Channel ID nicht gefunden: ");
         println(stateRequest.channelId());
 #endif
-        KnxIpStateResponse stateRes(0x00, E_CONNECTION_ID);
+        // The answer names the channel the client asked for, also when there is no
+        // such channel (03_08_02 7.8.4, 08_TSSH 3.5.2). (upstream 0ce9fea)
+        KnxIpStateResponse stateRes(stateRequest.channelId(), E_CONNECTION_ID);
         _platform.sendBytesUniCast(stateRequest.hpaiCtrl().ipAddress(), stateRequest.hpaiCtrl().ipPortNumber(), stateRes.data(), stateRes.totalLength());
         return;
     }
@@ -1682,7 +1684,9 @@ void IpDataLinkLayer::loopHandleDisconnectRequest(uint8_t* buffer, uint16_t leng
         print("Channel ID nicht gefunden: ");
         println(discReq.channelId());
 #endif
-        KnxIpDisconnectResponse discRes(0x00, E_CONNECTION_ID);
+        // Names the channel the client asked for, as the connection state answer
+        // does (08_TSSH 3.6.2). (upstream 0ce9fea)
+        KnxIpDisconnectResponse discRes(discReq.channelId(), E_CONNECTION_ID);
         _platform.sendBytesUniCast(discReq.hpaiCtrl().ipAddress(), discReq.hpaiCtrl().ipPortNumber(), discRes.data(), discRes.totalLength());
         return;
     }
